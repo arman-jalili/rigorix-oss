@@ -368,7 +368,7 @@ impl OrchestratorServiceImpl {
                 // `error`, not `warn`: for a receipt-driven run the missing record is the finding.
                 // The same sentence now travels with the run as well as into the log, so a caller
                 // that never reads a log still learns which of the three conditions it is.
-                let cause = crate::receipt::SealFailure::from_store(&error);
+                let cause = Self::seal_failure(&error);
                 tracing::error!(
                     execution_id = %record.execution_id,
                     cause = cause.code(),
@@ -376,6 +376,29 @@ impl OrchestratorServiceImpl {
                     "attestation not sealed: {cause}"
                 );
                 crate::receipt::SealOutcome::never_sealed(cause)
+            }
+        }
+    }
+
+    /// Which of the three causes a store refusal is (#1675).
+    ///
+    /// The `match` over the store's error lives here, not in `receipt::domain::seal`: a domain type
+    /// that names an infrastructure type is a layering violation, and the conformance check said so
+    /// before a reader had to. `Unsigned` folds back into "no key" because that is the remedy.
+    fn seal_failure(
+        error: &crate::receipt::infrastructure::AttestationStoreError,
+    ) -> crate::receipt::SealFailure {
+        use crate::receipt::SealFailure;
+        use crate::receipt::infrastructure::AttestationStoreError as Store;
+        match error {
+            Store::Unsigned { .. } => SealFailure::signing_key_absent(),
+            Store::WriteFailed { stage, detail, .. } => SealFailure::seal_failed(*stage, detail),
+            Store::Refused(refusal) => SealFailure::seal_failed("refused", refusal.to_string()),
+            Store::UnknownExecution { execution_id } => {
+                SealFailure::seal_failed("read", format!("no record for execution {execution_id}"))
+            }
+            Store::InvalidExecutionId { execution_id } => {
+                SealFailure::seal_failed("read", format!("{execution_id:?} cannot name a record"))
             }
         }
     }

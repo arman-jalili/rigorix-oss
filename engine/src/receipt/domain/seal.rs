@@ -107,30 +107,20 @@ impl SealFailure {
 
     /// Classify a store refusal that happened with a key present.
     ///
-    /// `Unsigned` is the store's own way of saying "no key produced a signature", so it is folded
-    /// back into [`Self::SigningKeyAbsent`] rather than reported as a store failure: the remedy is the key,
-    /// not the store, and two codes for one cause would be the split this type exists to remove.
+    /// A key was present and the store refused, at a named stage.
+    ///
+    /// The store's error type does not cross into the domain: **classifying** a store failure belongs
+    /// to the layer that holds the store — it is that caller's `match`, and it lives in
+    /// `orchestrator_impl::seal_failure` — while the domain keeps the vocabulary every caller reads.
+    /// Before the conformance check said so, this file imported
+    /// `receipt::infrastructure::AttestationStoreError` and put a layer violation in `domain/` for the
+    /// sake of one `match`. `Unsigned` folds back into [`Self::SigningKeyAbsent`] at that caller,
+    /// because the remedy for both is the key.
     #[must_use]
-    pub fn from_store(error: &crate::receipt::infrastructure::AttestationStoreError) -> Self {
-        use crate::receipt::infrastructure::AttestationStoreError as Store;
-        match error {
-            Store::Unsigned { .. } => Self::signing_key_absent(),
-            Store::WriteFailed { stage, detail, .. } => Self::SealFailed {
-                stage: (*stage).to_string(),
-                detail: detail.clone(),
-            },
-            Store::Refused(refusal) => Self::SealFailed {
-                stage: "refused".to_string(),
-                detail: refusal.to_string(),
-            },
-            Store::UnknownExecution { execution_id } => Self::SealFailed {
-                stage: "read".to_string(),
-                detail: format!("no record exists for execution {execution_id}"),
-            },
-            Store::InvalidExecutionId { execution_id } => Self::SealFailed {
-                stage: "read".to_string(),
-                detail: format!("{execution_id:?} cannot name a record"),
-            },
+    pub fn seal_failed(stage: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self::SealFailed {
+            stage: stage.into(),
+            detail: detail.into(),
         }
     }
 
@@ -242,13 +232,7 @@ mod tests {
         let causes = [
             SealFailure::signing_key_absent(),
             SealFailure::sealing_not_wired(),
-            SealFailure::from_store(
-                &crate::receipt::infrastructure::AttestationStoreError::WriteFailed {
-                    stage: "write",
-                    path: "/state/record-x.json".to_string(),
-                    detail: "No space left on device".to_string(),
-                },
-            ),
+            SealFailure::seal_failed("write", "No space left on device"),
         ];
         let codes: std::collections::BTreeSet<&str> =
             causes.iter().map(SealFailure::code).collect();
