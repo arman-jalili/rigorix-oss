@@ -10,7 +10,7 @@
 //! # Implementation Details
 //!
 //! - Template files are stored at `{base_path}/{name}.toml`
-//! - Writes: write to `.{name}.tmp` → fsync → rename to `{name}.toml`
+//! - Writes: write to `.{name}.<pid>.<n>.tmp` → fsync → rename to `{name}.toml`
 //! - Concurrent writes protected by `tokio::sync::Mutex`
 //! - Template names validated to only contain `[a-zA-Z0-9_-]`
 //!
@@ -334,8 +334,23 @@ impl FilesystemTemplateRepository {
     }
 
     /// Get the temp file path for atomic writes.
+    ///
+    /// Unique per write, and that is a correctness property rather than tidiness (#1676): the name
+    /// used to be `.{name}.tmp`, so two writers of the same template — two MCP servers on one
+    /// repository, or two test binaries sharing a working directory — wrote the same file and the
+    /// second `rename` failed with `No such file or directory` because the first had already renamed
+    /// it away. Measured, not assumed: two concurrent runs of
+    /// `mcp/tests/e2e_execute_to_audit_test.rs` reproduce it (`Failed to rename
+    /// '.rigorix/templates/.e2e-test-template.tmp'`).
+    ///
+    /// The pid and a counter keep the name inside the store's own directory (so the rename stays on
+    /// one filesystem, which is what makes it atomic) and inside `*.tmp` (so `.gitignore` still
+    /// covers a temp file left behind by a crash).
     fn temp_path(&self, name: &str) -> PathBuf {
-        self.base_path.join(format!(".{}.tmp", name))
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.base_path
+            .join(format!(".{}.{}.{}.tmp", name, std::process::id(), seq))
     }
 
     /// Ensure the base directory exists.
@@ -990,12 +1005,58 @@ mod tests {
             "File should contain template name"
         );
 
-        // Verify temp files are cleaned up
-        let tmp_path = dir.path().join(".atomic-test.tmp");
+        // Verify no temp file is left behind: the name is unique per write, so the assertion is over
+        // the directory rather than over one spelling of it.
+        let leftovers: Vec<String> = std::fs::read_dir(dir.path())
+            .expect("readable")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
         assert!(
-            !tokio::fs::try_exists(&tmp_path).await.unwrap_or(false),
-            "Temp file should be cleaned up"
+            leftovers.is_empty(),
+            "temp files are renamed, not left behind: {leftovers:?}"
         );
+    }
+
+    /// Two writers of the same template must not share a temp path (#1676).
+    ///
+    /// Measured before the fix: `.rigorix/templates/.e2e-test-template.tmp` was written by two
+    /// concurrent servers, one renamed it, and the other's rename failed with
+    /// `No such file or directory`. The property that removes the collision is the name, so it is the
+    /// name that is asserted — over a hundred calls, because two different strings is a weak claim
+    /// about a scheme that could still repeat.
+    #[tokio::test]
+    async fn two_writers_of_one_template_do_not_share_a_temp_path() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        let repo = FilesystemTemplateRepository::new(dir.path());
+
+        let paths: std::collections::HashSet<std::path::PathBuf> =
+            (0..100).map(|_| repo.temp_path("collide")).collect();
+        assert_eq!(paths.len(), 100, "one temp path per write: {paths:?}");
+        for path in &paths {
+            assert_eq!(
+                path.parent(),
+                Some(dir.path()),
+                "and every one is inside the store, so the rename stays on one filesystem"
+            );
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            assert!(
+                name.starts_with(".collide.") && name.ends_with(".tmp"),
+                "and inside the ignore rule that covers a file a crash left behind: {name}"
+            );
+        }
+
+        // The behaviour the name exists for: both writes land, and the template is the later one.
+        let first = FilesystemTemplateRepository::new(dir.path());
+        let second = FilesystemTemplateRepository::new(dir.path());
+        let (a, b) = tokio::join!(
+            first.create(test_template("collide"), true),
+            second.create(test_template("collide"), true)
+        );
+        assert!(a.is_ok(), "the first writer wins cleanly: {a:?}");
+        assert!(b.is_ok(), "and so does the second: {b:?}");
+        assert!(first.exists("collide").await.unwrap());
     }
 
     #[tokio::test]
