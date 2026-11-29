@@ -87,13 +87,14 @@ pub struct OrchestratorServiceImpl {
     /// construction rather than at the write, so a run cannot be signed by a key its host did not
     /// have when it was built.
     attestation_key: Option<String>,
-    /// Where the sealed records are written, when the host named it (#1527 P3, #1570).
+    /// Whether this engine seals, and where (#1527 P3, #1570, #1675).
     ///
-    /// `None` means [`crate::receipt::default_state_dir`]'s answer for the run's repository — a
-    /// sibling of the repository. The seam exists because the operator's `RIGORIX_STATE_DIR` is read
-    /// there, and because a test that had to set an environment variable to place a file would be
-    /// testing the environment.
-    sealed_state_dir: Option<std::path::PathBuf>,
+    /// Before #1675 this was `Option<PathBuf>`: `None` meant "the default directory for this
+    /// repository", so an engine assembled with `seal: false` and one that simply did not name a
+    /// directory were the same value — and the first wrote a record nobody could read while the second
+    /// wrote one the caller could. Two conditions, one representation, and the refusal that named
+    /// neither.
+    seal_mode: SealMode,
     current_execution: Arc<RwLock<Option<CurrentExecutionState>>>,
 }
 
@@ -117,6 +118,21 @@ struct EnvelopeReferences {
     receipt_digest: Option<String>,
     /// The digest of the signed attestation. `None` until a run produces one (P3).
     attestation_digest: Option<String>,
+}
+
+/// Whether this engine seals what it observes, and where (#1675).
+///
+/// Three states rather than `Option<PathBuf>`, because "no directory named" and "sealing switched
+/// off" are different decisions that the old representation made identical — and a refusal cannot
+/// name a cause it cannot tell from its neighbour.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SealMode {
+    /// Seal into [`crate::receipt::default_state_dir`] for the run's repository.
+    Default,
+    /// Seal into the directory the host named.
+    At(std::path::PathBuf),
+    /// Seal nothing; the run reports [`SealFailure::sealing_not_wired`].
+    Disabled,
 }
 
 impl EnvelopeReferences {
@@ -153,11 +169,14 @@ impl OrchestratorServiceImpl {
 
     /// Build the attestation this run can honestly write, and seal it (#1527 P3).
     ///
-    /// `None` when the run declared no receipt: there is nothing to answer, and an attestation with
-    /// no receipt digest would be an observation of a promise nobody made. `None` also when the
-    /// store refused — an unsigned record, a state directory inside the workspace, or a write
-    /// failure — and each of those is logged with the store's own words rather than flattened into
-    /// "persistence failed".
+    /// The answer is a [`SealOutcome`], not an `Option`: `NotDeclared` when the run promised nothing
+    /// (an attestation with no receipt digest would be an observation of a promise nobody made),
+    /// `Sealed` with the digest the envelope references, and `NeverSealed` **with the cause** when the
+    /// seal did not happen — no key, sealing switched off, or a store that refused (#1675).
+    ///
+    /// Before #1675 the last case was `None` plus a line at `error` in a log the caller does not read,
+    /// so three different conditions reached every host as one sentence about a digest. The cause is
+    /// now a value, and the log keeps the same line for an operator watching it.
     ///
     /// What is observed here is what this engine has: the execution's own per-node results. The
     /// receipt's step ids are matched to node names, so a receipt whose ids do not match its steps'
@@ -169,8 +188,32 @@ impl OrchestratorServiceImpl {
         verified: Option<&crate::receipt::VerifiedReceipt>,
         record: &ExecutionRecord,
         observations: Option<&effects::Observations>,
-    ) -> Option<String> {
-        let verified = verified?;
+    ) -> crate::receipt::SealOutcome {
+        let Some(verified) = verified else {
+            // The run declared no receipt: there is nothing to answer, and nothing to explain.
+            return crate::receipt::SealOutcome::NotDeclared;
+        };
+        // ── The cause is decided before the store exists (#1675) ──
+        // Both of these are knowable here, and deciding them here means a switched-off seal cannot
+        // leave a directory behind and an absent key cannot reach `put` to be refused as unsigned.
+        if self.seal_mode == SealMode::Disabled {
+            let cause = crate::receipt::SealFailure::sealing_not_wired();
+            tracing::error!(
+                execution_id = %record.execution_id,
+                cause = cause.code(),
+                "attestation not sealed: {cause}"
+            );
+            return crate::receipt::SealOutcome::never_sealed(cause);
+        }
+        if self.attestation_key.is_none() {
+            let cause = crate::receipt::SealFailure::signing_key_absent();
+            tracing::error!(
+                execution_id = %record.execution_id,
+                cause = cause.code(),
+                "attestation not sealed: {cause}"
+            );
+            return crate::receipt::SealOutcome::never_sealed(cause);
+        }
         let receipt = verified.receipt();
 
         // The run-level set is what settles a dispute, so it is passed whatever else is available;
@@ -319,16 +362,43 @@ impl OrchestratorServiceImpl {
                     already_sealed = stored.already_sealed,
                     "attestation sealed"
                 );
-                Some(stored.digest)
+                crate::receipt::SealOutcome::sealed(stored.digest)
             }
             Err(error) => {
                 // `error`, not `warn`: for a receipt-driven run the missing record is the finding.
+                // The same sentence now travels with the run as well as into the log, so a caller
+                // that never reads a log still learns which of the three conditions it is.
+                let cause = Self::seal_failure(&error);
                 tracing::error!(
                     execution_id = %record.execution_id,
+                    cause = cause.code(),
                     %error,
-                    "attestation not sealed; the envelope will carry no attestation_digest"
+                    "attestation not sealed: {cause}"
                 );
-                None
+                crate::receipt::SealOutcome::never_sealed(cause)
+            }
+        }
+    }
+
+    /// Which of the three causes a store refusal is (#1675).
+    ///
+    /// The `match` over the store's error lives here, not in `receipt::domain::seal`: a domain type
+    /// that names an infrastructure type is a layering violation, and the conformance check said so
+    /// before a reader had to. `Unsigned` folds back into "no key" because that is the remedy.
+    fn seal_failure(
+        error: &crate::receipt::infrastructure::AttestationStoreError,
+    ) -> crate::receipt::SealFailure {
+        use crate::receipt::SealFailure;
+        use crate::receipt::infrastructure::AttestationStoreError as Store;
+        match error {
+            Store::Unsigned { .. } => SealFailure::signing_key_absent(),
+            Store::WriteFailed { stage, detail, .. } => SealFailure::seal_failed(*stage, detail),
+            Store::Refused(refusal) => SealFailure::seal_failed("refused", refusal.to_string()),
+            Store::UnknownExecution { execution_id } => {
+                SealFailure::seal_failed("read", format!("no record for execution {execution_id}"))
+            }
+            Store::InvalidExecutionId { execution_id } => {
+                SealFailure::seal_failed("read", format!("{execution_id:?} cannot name a record"))
             }
         }
     }
@@ -445,7 +515,7 @@ impl OrchestratorServiceImpl {
             attestation_key: std::env::var("RIGORIX_HMAC_KEY")
                 .ok()
                 .filter(|k| !k.trim().is_empty()),
-            sealed_state_dir: None,
+            seal_mode: SealMode::Default,
             current_execution: Arc::new(RwLock::new(None)),
         }
     }
@@ -626,21 +696,33 @@ impl OrchestratorServiceImpl {
         self
     }
 
+    /// Seal nothing, and say so in the run's answer (#1675).
+    ///
+    /// The governed assembly calls this when its configuration says `seal: false`. Before it existed
+    /// that configuration sealed into the default directory anyway — a record the caller had no store
+    /// to read, written on a path the operator had switched off — and the run reported the same
+    /// `None` a run without a key reported.
+    pub fn with_sealing_disabled(mut self) -> Self {
+        self.seal_mode = SealMode::Disabled;
+        self
+    }
+
     /// Override where the sealed records are written (#1527 P3, #1570).
     ///
     /// Both stores answer to one directory: `receipts/` and `attestations/` are siblings under it.
     /// The default is `default_state_dir(repo_root)`; a directory inside the workspace is refused by
     /// each store, so this setter cannot be used to defeat ADR-024 §6.
     pub fn with_sealed_state_dir(mut self, state_dir: impl Into<std::path::PathBuf>) -> Self {
-        self.sealed_state_dir = Some(state_dir.into());
+        self.seal_mode = SealMode::At(state_dir.into());
         self
     }
 
     /// The directory the sealed records live under, for a repository.
     fn sealed_state_dir(&self, repo_root: &str) -> std::path::PathBuf {
-        self.sealed_state_dir
-            .clone()
-            .unwrap_or_else(|| crate::receipt::default_state_dir(repo_root))
+        match &self.seal_mode {
+            SealMode::At(path) => path.clone(),
+            SealMode::Default | SealMode::Disabled => crate::receipt::default_state_dir(repo_root),
+        }
     }
 
     pub fn with_sandbox_declaration(
@@ -717,7 +799,8 @@ impl OrchestratorService for OrchestratorServiceImpl {
                 // audit service is consulted here, and saying so is the point.
                 evidence: EvidenceStatus::NotRequested,
                 receipt_digest: None,
-                attestation_digest: None,
+                // A validation-loop run declares no receipt either, so there is nothing to seal.
+                seal: crate::receipt::SealOutcome::NotDeclared,
                 // A validation-loop run executes no plan step, so it has no observed quality: the
                 // honest value is absent, not a level.
                 quality: None,
@@ -1076,7 +1159,8 @@ impl OrchestratorService for OrchestratorServiceImpl {
             // `run()` plans from an intent and declares no receipt: the caller's declaration
             // belongs to the from-template path, where the steps are already concrete.
             receipt_digest: None,
-            attestation_digest: None,
+            // Neither path declares a receipt, so neither has a seal to report.
+            seal: crate::receipt::SealOutcome::NotDeclared,
             quality,
         })
     }
@@ -1676,7 +1760,7 @@ impl OrchestratorService for OrchestratorServiceImpl {
             (Some(recorder), Some(verified)) => Some(recorder.finish(verified.receipt())),
             _ => None,
         };
-        let attestation_digest = self.seal_attestation(
+        let seal = self.seal_attestation(
             &input,
             verified_receipt.as_ref(),
             &record,
@@ -1693,7 +1777,7 @@ impl OrchestratorService for OrchestratorServiceImpl {
                 input.identity.clone(),
                 EnvelopeReferences {
                     receipt_digest: receipt_digest.clone(),
-                    attestation_digest: attestation_digest.clone(),
+                    attestation_digest: seal.digest().map(str::to_string),
                 },
             )
             .await;
@@ -1739,7 +1823,7 @@ impl OrchestratorService for OrchestratorServiceImpl {
             record,
             evidence,
             receipt_digest,
-            attestation_digest,
+            seal,
             quality,
         })
     }

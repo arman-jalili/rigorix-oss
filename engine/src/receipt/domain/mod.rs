@@ -8,3 +8,4 @@ pub mod digest;
 pub mod receipt;
 pub mod refusal;
 pub mod schema;
+pub mod seal;

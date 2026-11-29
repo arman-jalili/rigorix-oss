@@ -433,15 +433,20 @@ impl EngineFacade for EngineFacadeImpl {
         .with_receipt_digest(run_output.receipt_digest.clone())
         // #1570: and so does the attestation, which lives in a directory the client cannot read.
         // Without this field a sealed run and an unsealed one are the same response.
-        .with_attestation_digest(run_output.attestation_digest.clone())
+        .with_attestation_digest(run_output.seal.digest().map(str::to_string))
         // #1630: the three "no digest" states are different facts, and the value a caller acts on
         // should not collapse them.
         .with_receipt_state(
             crate::execution_tools::domain::receipt_input::ReceiptState::classify(
                 run_output.receipt_digest.as_deref(),
-                run_output.attestation_digest.as_deref(),
+                run_output.seal.digest(),
             ),
-        );
+        )
+        // #1675: and *why* there is no digest crosses the facade too. `not_sealed` used to be the end
+        // of the answer — three conditions collapsed into it, with the reason in a log the client does
+        // not read. The engine now names the cause, so the client is no longer asked to guess that the
+        // missing thing is an environment variable.
+        .with_seal_cause(run_output.seal.cause());
 
         self.repository.save_execution(&result).await?;
         Ok(result)

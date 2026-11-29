@@ -43,6 +43,8 @@ pub use domain::receipt::{
 };
 pub use domain::refusal::{ReceiptRefusal, ReceiptVerdict};
 pub use domain::schema::{RECEIPT_SCHEMA_PATH, receipt_schema, receipt_schema_text};
+// Why a run that declared a receipt produced no seal (#1675): three causes, three tokens.
+pub use domain::seal::{SIGNING_KEY_VARIABLE, SealFailure, SealOutcome};
 
 // The crate's documented run surface (#1619): the call a host that links this crate makes.
 pub use api::{RunReceiptConfig, RunReceiptError, RunReceiptOutput, run_receipt};

@@ -20,7 +20,13 @@ use common::send_rpc;
 
 #[test]
 fn test_e2e_execute_to_audit_cycle() {
+    // #1676: the server is started in its **own** directory. It resolves `.rigorix/` from the working
+    // directory, so a child started here used to write templates into this repository — which means a
+    // test that ran this suite twice concurrently made the two runs race on one template file, and a
+    // test that wrote into the tree it was testing described the tree only while nothing else ran.
+    let workspace = tempfile::tempdir().expect("a directory for this server");
     let mut child = Command::new(env!("CARGO_BIN_EXE_rigorix-mcp"))
+        .current_dir(workspace.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -197,7 +203,13 @@ fn test_e2e_execute_to_audit_cycle() {
 
 #[test]
 fn test_e2e_tools_list_contains_all_tools() {
+    // #1676: the server is started in its **own** directory. It resolves `.rigorix/` from the working
+    // directory, so a child started here used to write templates into this repository — which means a
+    // test that ran this suite twice concurrently made the two runs race on one template file, and a
+    // test that wrote into the tree it was testing described the tree only while nothing else ran.
+    let workspace = tempfile::tempdir().expect("a directory for this server");
     let mut child = Command::new(env!("CARGO_BIN_EXE_rigorix-mcp"))
+        .current_dir(workspace.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -268,7 +280,13 @@ fn test_e2e_tools_list_contains_all_tools() {
 
 #[test]
 fn test_e2e_create_template_then_get_template() {
+    // #1676: the server is started in its **own** directory. It resolves `.rigorix/` from the working
+    // directory, so a child started here used to write templates into this repository — which means a
+    // test that ran this suite twice concurrently made the two runs race on one template file, and a
+    // test that wrote into the tree it was testing described the tree only while nothing else ran.
+    let workspace = tempfile::tempdir().expect("a directory for this server");
     let mut child = Command::new(env!("CARGO_BIN_EXE_rigorix-mcp"))
+        .current_dir(workspace.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

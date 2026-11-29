@@ -376,6 +376,18 @@ pub struct ExecutionResult {
     /// rather than one absent field.
     #[serde(default = "default_receipt_state")]
     receipt_state: String,
+
+    /// Why the run is `not_sealed`, in the engine's own vocabulary (#1675).
+    ///
+    /// `receipt_state` says *that* no observation came back; until this field existed the reason — no
+    /// signing key, sealing switched off, or a store that refused — was written to the engine's log
+    /// and nowhere the client could read. A client that saw `not_sealed` had to guess, and the guess
+    /// it needed was the one the response did not support.
+    ///
+    /// Absent unless the engine reported a cause, so a sealed run's response is byte-identical to
+    /// what it was before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seal_cause: Option<rigorix_engine::receipt::SealFailure>,
 }
 
 /// The state of a response built before this field existed: no receipt was declared.
@@ -407,6 +419,7 @@ impl ExecutionResult {
             receipt_digest: None,
             attestation_digest: None,
             receipt_state: default_receipt_state(),
+            seal_cause: None,
         }
     }
 
@@ -467,6 +480,19 @@ impl ExecutionResult {
     #[must_use]
     pub fn receipt_state(&self) -> &str {
         &self.receipt_state
+    }
+
+    /// Record why the run was not sealed, in the engine's own vocabulary (#1675).
+    #[must_use]
+    pub fn with_seal_cause(mut self, cause: Option<&rigorix_engine::receipt::SealFailure>) -> Self {
+        self.seal_cause = cause.cloned();
+        self
+    }
+
+    /// Why the run is `not_sealed`: the cause's own token and sentence, or `None` when it was sealed.
+    #[must_use]
+    pub fn seal_cause(&self) -> Option<&rigorix_engine::receipt::SealFailure> {
+        self.seal_cause.as_ref()
     }
 
     /// Record the attestation sealed for this run (#1570).

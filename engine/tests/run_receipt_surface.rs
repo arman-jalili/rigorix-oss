@@ -224,25 +224,138 @@ async fn a_receipt_for_another_tree_is_refused_by_the_same_entry_point() {
     }
 }
 
-/// An unsigned run cannot produce an observation, and says so instead of writing an unsealed record.
+/// A run that cannot be sealed is refused **before dispatch**, and the refusal names the variable
+/// (#1675, AC1).
+///
+/// Measured before the change: the same call dispatched, wrote `state/receipts/<id>.json`, ran the
+/// step, and answered `Infrastructure { detail: "the run produced no attestation digest" }` — a
+/// sentence about a digest for a process whose problem was an unset environment variable.
+///
+/// The control runs the *same* receipt afterwards, so the absences below are not the vacuous kind a
+/// harness that never runs anything would also produce.
 #[tokio::test]
-async fn a_run_without_a_key_refuses_rather_than_writing_an_unsigned_attestation() {
+async fn a_run_that_cannot_be_sealed_is_refused_before_dispatch_naming_the_variable() {
     let fixture = Fixture::new();
-    let receipt = receipt_for(&fixture.tree(), uuid::Uuid::now_v7());
+    let execution_id = uuid::Uuid::now_v7();
+    let receipt = receipt_for(&fixture.tree(), execution_id);
+
     let mut cfg = config(&fixture);
     cfg.audit_key = None;
-
     let error = run_receipt(fixture.root(), &receipt, cfg)
         .await
-        .expect_err("an unsigned run has no attestation to return");
+        .expect_err("a run that cannot be sealed must not be dispatched");
 
-    // The store's own refusal, carried as infrastructure: "could not be recorded", not "the receipt
-    // was bad". The declaration was fine; the deployment had no key.
-    match error {
-        RunReceiptError::Infrastructure { detail } => assert!(
-            detail.contains("attestation") || detail.contains("sign"),
-            "the reason names the seal: {detail}"
-        ),
-        other => panic!("a missing key is not a refusal of the receipt: {other:?}"),
+    // The refusal is typed, and its code is the cause's own token: a caller branches on one string
+    // whether it reads the error or the run's `SealOutcome`.
+    match &error {
+        RunReceiptError::CannotSeal { cause } => {
+            assert_eq!(cause.code(), "signing_key_absent");
+            assert!(
+                cause.sentence().contains("RIGORIX_HMAC_KEY"),
+                "the refusal names the variable an operator has to set: {}",
+                cause.sentence()
+            );
+        }
+        other => panic!("a missing key is not an infrastructure fault: {other:?}"),
     }
+    assert_eq!(error.code(), "signing_key_absent");
+
+    // Nothing was dispatched: the receipt row is written before the graph, so its absence means the
+    // run never got as far as having one.
+    let row = fixture
+        .state_dir()
+        .join("receipts")
+        .join(format!("{execution_id}.json"));
+    assert!(
+        !row.exists(),
+        "no run row may be opened for a run that was refused: {}",
+        row.display()
+    );
+    assert!(
+        !fixture
+            .state_dir()
+            .join(format!("{execution_id}.json"))
+            .exists(),
+        "and no execution state was written for it"
+    );
+    assert!(
+        !fixture.state_dir().join("attestations").exists(),
+        "and no record directory was created"
+    );
+
+    // ── The control ──
+    // The identical receipt, with a key: it dispatches, the row appears, and the seal has a digest.
+    let sealed = run_receipt(fixture.root(), &receipt, config(&fixture))
+        .await
+        .expect("the same receipt with a key is accepted");
+    assert!(
+        row.exists(),
+        "the control writes the row the refusal did not: {}",
+        row.display()
+    );
+    assert_eq!(
+        sealed.attestation_digest.len(),
+        64,
+        "and the control produces the sha256 the refusal denied"
+    );
+}
+
+/// A run that was dispatched and then could not be sealed names the run and the state (#1675, AC3).
+///
+/// The key is present and the workspace is fine; what fails is the record's directory — `attestations`
+/// exists as a **file**, which is what a half-cleaned state directory looks like. The run must still
+/// report which run it was: "no attestation digest" leaves an operator with a fleet and no identifier.
+#[tokio::test]
+async fn a_dispatched_run_that_cannot_be_sealed_names_the_run_and_its_state() {
+    let fixture = Fixture::new();
+    let execution_id = uuid::Uuid::now_v7();
+    let receipt = receipt_for(&fixture.tree(), execution_id);
+
+    // A file where the record's directory belongs: `create_dir_all` refuses it, and the refusal is the
+    // store's `create` stage rather than a signature problem.
+    std::fs::write(fixture.state_dir().join("attestations"), b"not a directory")
+        .expect("the fixture can place a file");
+
+    let error = run_receipt(fixture.root(), &receipt, config(&fixture))
+        .await
+        .expect_err("a store that cannot write has no digest to return");
+
+    match &error {
+        RunReceiptError::NotSealed {
+            execution_id: reported,
+            cause,
+        } => {
+            assert_eq!(
+                reported,
+                &execution_id.to_string(),
+                "the error names the run it is about"
+            );
+            assert_eq!(
+                cause.code(),
+                "seal_failed",
+                "and the condition is the store's, not the key's: {cause}"
+            );
+        }
+        other => panic!("a failed seal is its own state, not an infrastructure fault: {other:?}"),
+    }
+    assert_eq!(error.code(), "seal_failed");
+    let sentence = error.to_string();
+    assert!(
+        sentence.contains("never sealed"),
+        "the sentence carries the state it looked in: {sentence}"
+    );
+    assert!(
+        sentence.contains(&execution_id.to_string()),
+        "and the run: {sentence}"
+    );
+
+    // The run really was dispatched — that is what makes this a different fact from `CannotSeal`.
+    assert!(
+        fixture
+            .state_dir()
+            .join("receipts")
+            .join(format!("{execution_id}.json"))
+            .exists(),
+        "the declaration was kept before dispatch, so the run happened"
+    );
 }

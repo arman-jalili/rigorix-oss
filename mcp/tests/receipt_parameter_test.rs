@@ -119,6 +119,86 @@ impl EngineFacade for SilentFacade {
     }
 }
 
+/// A facade whose run declared a receipt and was **not** sealed (#1675).
+///
+/// The engine's own `SealFailure`, not a string this surface invented: the wire value and the engine
+/// value are one vocabulary, so a client that branches on `signing_key_absent` is branching on the
+/// thing the engine decided.
+struct UnsealedFacade;
+
+#[async_trait]
+impl EngineFacade for UnsealedFacade {
+    async fn execute(
+        &self,
+        _plan: PlanTemplate,
+        _repository: Option<String>,
+        _author: Option<String>,
+        _identity: Option<rigorix_engine::identity::IdentityRef>,
+        _verification_failure: Option<String>,
+    ) -> Result<ExecutionResult, EngineFacadeError> {
+        Ok(ExecutionResult::new(
+            uuid::Uuid::nil(),
+            ExecutionStatus::Completed,
+            vec![],
+            2,
+            None,
+            "rigorix://audit/00000000-0000-0000-0000-000000000000".into(),
+        )
+        .with_receipt_digest(Some("a".repeat(64)))
+        .with_receipt_state(ReceiptState::NotSealed)
+        .with_seal_cause(Some(
+            &rigorix_engine::receipt::SealFailure::signing_key_absent(),
+        )))
+    }
+
+    async fn validate_plan(
+        &self,
+        _plan: PlanTemplate,
+        _identity: Option<rigorix_engine::identity::IdentityRef>,
+        _verification_failure: Option<String>,
+    ) -> Result<ValidationResult, EngineFacadeError> {
+        Ok(ValidationResult::new(true, vec![], vec![], None))
+    }
+
+    async fn check_enforcement(&self) -> Result<EnforcementStatus, EngineFacadeError> {
+        Err(EngineFacadeError::EngineNotAvailable("mock".into()))
+    }
+
+    async fn get_execution_cost(
+        &self,
+        id: &rigorix_mcp::execution_tools::domain::value::ExecutionId,
+    ) -> Result<CostBreakdown, EngineFacadeError> {
+        Err(EngineFacadeError::ExecutionNotFound(*id.as_uuid()))
+    }
+
+    async fn run_template(
+        &self,
+        _template_name: &str,
+        _repository: Option<String>,
+        _author: Option<String>,
+    ) -> Result<ExecutionResult, EngineFacadeError> {
+        Err(EngineFacadeError::EngineNotAvailable("mock".into()))
+    }
+
+    async fn approve_execution(
+        &self,
+        _id: &rigorix_mcp::execution_tools::domain::value::ExecutionId,
+        _steps: Vec<String>,
+        _identity: Option<rigorix_mcp::execution_tools::domain::value::ApprovalIdentity>,
+    ) -> Result<rigorix_mcp::execution_tools::domain::value::ApprovalResult, EngineFacadeError>
+    {
+        Err(EngineFacadeError::EngineNotAvailable("mock".into()))
+    }
+
+    async fn execution_state(
+        &self,
+        _id: &rigorix_mcp::execution_tools::domain::value::ExecutionId,
+    ) -> Result<rigorix_mcp::execution_tools::domain::value::ExecutionStateInfo, EngineFacadeError>
+    {
+        Err(EngineFacadeError::EngineNotAvailable("mock".into()))
+    }
+}
+
 fn plan() -> PlanTemplate {
     PlanTemplate::new(
         "fixture".into(),
@@ -284,4 +364,61 @@ fn the_parameter_is_additive_and_the_five_tool_names_do_not_move() {
             );
         }
     }
+}
+
+/// `not_sealed` carries **why** on the wire, in the engine's own token (#1675).
+///
+/// Before this, three conditions reached a client as one word — `not_sealed` — with the reason in the
+/// engine's log. A client that wanted to tell "set the environment variable" from "the store refused"
+/// had nothing to read.
+#[test]
+fn an_unsealed_run_carries_its_cause_on_the_wire_and_a_sealed_one_carries_none() {
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let result: ToolCallResult = runtime
+        .block_on(handler(Arc::new(UnsealedFacade)).handle(input(None)))
+        .expect("an unsealed run is still a run");
+
+    let json: serde_json::Value =
+        serde_json::from_str(&result.content[0].text).expect("the content is JSON");
+    assert_eq!(json["receipt_state"], "not_sealed");
+    assert_eq!(
+        json["seal_cause"]["code"], "signing_key_absent",
+        "the cause crosses the facade with the engine's own token: {json}"
+    );
+    assert!(
+        json["seal_cause"]["detail"]
+            .as_str()
+            .expect("a sentence")
+            .contains("RIGORIX_HMAC_KEY"),
+        "and names the variable a caller has to set: {json}"
+    );
+    // Derived from the type, not written here: a second spelling of the token in this test would be a
+    // second vocabulary, and the point is that there is one.
+    assert_eq!(
+        json["seal_cause"]["code"],
+        rigorix_engine::receipt::SealFailure::signing_key_absent().code(),
+        "the wire token is the engine's own, so no second vocabulary can drift from it"
+    );
+    assert_eq!(
+        json["seal_cause"]["detail"],
+        rigorix_engine::receipt::SealFailure::signing_key_absent().sentence(),
+        "and so is the sentence"
+    );
+
+    // The control: a run that declared nothing has no cause and no such key at all, so a client that
+    // reads `seal_cause` cannot mistake absence for a cause.
+    let declared_nothing: ToolCallResult = runtime
+        .block_on(handler(Arc::new(SilentFacade)).handle(input(None)))
+        .expect("a run with no declaration is unchanged");
+    let json: serde_json::Value =
+        serde_json::from_str(&declared_nothing.content[0].text).expect("the content is JSON");
+    assert_eq!(json["receipt_state"], "not_declared");
+    assert!(
+        json["seal_cause"].is_null(),
+        "a sealed or undeclared run has no cause: {json}"
+    );
+    assert!(
+        !declared_nothing.content[0].text.contains("seal_cause\":{"),
+        "and the field is omitted rather than sent empty, so the response is unchanged"
+    );
 }

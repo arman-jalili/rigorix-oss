@@ -19,7 +19,13 @@ use common::send_rpc;
 
 #[test]
 fn test_stdio_initialize_handshake() {
+    // #1676: the server is started in its **own** directory. It resolves `.rigorix/` from the working
+    // directory, so a child started here used to write templates into this repository — which means a
+    // test that ran this suite twice concurrently made the two runs race on one template file, and a
+    // test that wrote into the tree it was testing described the tree only while nothing else ran.
+    let workspace = tempfile::tempdir().expect("a directory for this server");
     let mut child = Command::new(env!("CARGO_BIN_EXE_rigorix-mcp"))
+        .current_dir(workspace.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -73,7 +79,13 @@ fn test_stdio_initialize_handshake() {
 
 #[test]
 fn test_stdio_list_tools() {
+    // #1676: the server is started in its **own** directory. It resolves `.rigorix/` from the working
+    // directory, so a child started here used to write templates into this repository — which means a
+    // test that ran this suite twice concurrently made the two runs race on one template file, and a
+    // test that wrote into the tree it was testing described the tree only while nothing else ran.
+    let workspace = tempfile::tempdir().expect("a directory for this server");
     let mut child = Command::new(env!("CARGO_BIN_EXE_rigorix-mcp"))
+        .current_dir(workspace.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -157,7 +169,13 @@ fn test_stdio_list_tools() {
 
 #[test]
 fn test_stdio_list_resources() {
+    // #1676: the server is started in its **own** directory. It resolves `.rigorix/` from the working
+    // directory, so a child started here used to write templates into this repository — which means a
+    // test that ran this suite twice concurrently made the two runs race on one template file, and a
+    // test that wrote into the tree it was testing described the tree only while nothing else ran.
+    let workspace = tempfile::tempdir().expect("a directory for this server");
     let mut child = Command::new(env!("CARGO_BIN_EXE_rigorix-mcp"))
+        .current_dir(workspace.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -293,7 +311,13 @@ fn test_stdio_list_resources() {
 
 #[test]
 fn test_stdio_list_prompts() {
+    // #1676: the server is started in its **own** directory. It resolves `.rigorix/` from the working
+    // directory, so a child started here used to write templates into this repository — which means a
+    // test that ran this suite twice concurrently made the two runs race on one template file, and a
+    // test that wrote into the tree it was testing described the tree only while nothing else ran.
+    let workspace = tempfile::tempdir().expect("a directory for this server");
     let mut child = Command::new(env!("CARGO_BIN_EXE_rigorix-mcp"))
+        .current_dir(workspace.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -357,7 +381,13 @@ fn test_stdio_list_prompts() {
 
 #[test]
 fn test_stdio_method_not_found() {
+    // #1676: the server is started in its **own** directory. It resolves `.rigorix/` from the working
+    // directory, so a child started here used to write templates into this repository — which means a
+    // test that ran this suite twice concurrently made the two runs race on one template file, and a
+    // test that wrote into the tree it was testing described the tree only while nothing else ran.
+    let workspace = tempfile::tempdir().expect("a directory for this server");
     let mut child = Command::new(env!("CARGO_BIN_EXE_rigorix-mcp"))
+        .current_dir(workspace.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -397,7 +427,13 @@ fn test_stdio_method_not_found() {
 
 #[test]
 fn test_stdio_parse_error() {
+    // #1676: the server is started in its **own** directory. It resolves `.rigorix/` from the working
+    // directory, so a child started here used to write templates into this repository — which means a
+    // test that ran this suite twice concurrently made the two runs race on one template file, and a
+    // test that wrote into the tree it was testing described the tree only while nothing else ran.
+    let workspace = tempfile::tempdir().expect("a directory for this server");
     let mut child = Command::new(env!("CARGO_BIN_EXE_rigorix-mcp"))
+        .current_dir(workspace.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

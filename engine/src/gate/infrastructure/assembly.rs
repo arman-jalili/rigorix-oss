@@ -520,6 +520,11 @@ pub async fn assemble(config: GovernedAssemblyConfig) -> Result<GovernedAssembly
             config.audit_key.clone(),
         ))
     } else {
+        // `seal: false` is a decision, and the orchestrator is told which one it is (#1675). Before
+        // this the engine sealed into `default_state_dir` regardless — a file the caller had no store
+        // to read, written on a path the operator had switched off — and reported the same `None` a
+        // run without a key reports.
+        orchestrator = orchestrator.with_sealing_disabled();
         None
     };
     let receipt_store = config

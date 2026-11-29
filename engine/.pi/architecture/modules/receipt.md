@@ -24,6 +24,7 @@ contract: a receipt that lies is **refused**, an attestation that lies **cannot 
 | `verify` / `AttestationBuilder` | `src/receipt/application/service.rs` | verify before dispatch; attest after the last step; the state-directory rule | #verify |
 | `FileAttestationStore` | `src/receipt/infrastructure/attestation_store.rs` | where a sealed attestation is written, and the refusals that keep it out of the workspace | #store |
 | `FileReceiptStore` | `src/receipt/infrastructure/receipt_store.rs` | where the **declaration** is sealed at R0 (ADR-024 §6 rule 2), and what a later reader gets back | #store |
+| `SealOutcome` / `SealFailure` | `src/receipt/domain/seal.rs` | what the seal produced, or which of three conditions stopped it — a value with a cause, not an absent field | #seal |
 
 ## Receipt
 
@@ -122,9 +123,27 @@ store enforces are stated once, in the vocabulary a caller already branches on.
 
 The envelope carries the attestation's **digest** and never a copy: one sealed record, one home, no
 second trail. A legitimate re-run gets a new `execution_id`; it does not get to overwrite the
-evidence of the run before it (ADR-024 §6 rule 3). A run with no receipt, no key, or a refused store carries no `attestation_digest`, and
-the store's own words are logged at `error` — for a receipt-driven run, a missing record is a finding,
-not a normal state.
+evidence of the run before it (ADR-024 §6 rule 3).
+
+## Seal
+
+A run that declared a receipt reports [`SealOutcome`], not an optional digest (#1675): `NotDeclared`
+for a run that promised nothing, `Sealed { digest }` for one that was recorded, and
+`NeverSealed { cause }` for one that was not — because "there is no digest" is a fact with three
+possible causes and a caller that cannot tell them apart can only guess.
+
+| `SealFailure` code | what happened | why it is its own code |
+|---|---|---|
+| `signing_key_absent` | no key in the process (`RIGORIX_HMAC_KEY` unset or empty) | the remedy is an environment variable, and the refusal names it |
+| `sealing_not_wired` | the engine was assembled with `seal: false` | the remedy is the opposite: a key would change nothing, and the decision that moved is the operator's |
+| `seal_failed` | a key was present and the store refused, at a named `stage` | the remedy is the store, and the stage says which half |
+
+The three are decided **before** the store is constructed, so a switched-off seal cannot leave a
+directory behind and an absent key never reaches `put` to be refused as `Unsigned`. The run's own door
+([`run_receipt`]) refuses a process that cannot seal **before dispatch**
+(`RunReceiptError::CannotSeal`), and a run that was dispatched and then failed to seal says so with its
+execution id (`RunReceiptError::NotSealed`) — until #1675 both arrived as "the run produced no
+attestation digest" after the work was already done.
 
 ## Verify
 

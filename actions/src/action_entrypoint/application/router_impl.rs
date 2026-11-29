@@ -524,7 +524,8 @@ mod tests {
                 evidence:
                     rigorix_engine::orchestrator::application::dto::EvidenceStatus::NotRequested,
                 receipt_digest: None,
-                attestation_digest: None,
+                // The mock declares no receipt, so it has no seal to report (#1675).
+                seal: rigorix_engine::receipt::SealOutcome::NotDeclared,
                 quality: self.run_quality.clone(),
             })
         }
@@ -622,7 +623,8 @@ mod tests {
                 evidence:
                     rigorix_engine::orchestrator::application::dto::EvidenceStatus::NotRequested,
                 receipt_digest: None,
-                attestation_digest: None,
+                // The mock declares no receipt, so it has no seal to report (#1675).
+                seal: rigorix_engine::receipt::SealOutcome::NotDeclared,
                 // These are fixtures, not runs: no step executed, so no level was observed.
                 quality: None,
             })

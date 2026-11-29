@@ -1,3 +1,15 @@
+- **A run that cannot be sealed is refused before it starts, and the absence of a digest says which of three conditions it
+  is** (#1675). Measured: a host started without `RIGORIX_HMAC_KEY` accepted a receipt, dispatched the run, wrote
+  `state/receipts/<id>.json`, ran the step, and answered `Infrastructure { detail: "the run produced no attestation digest" }`
+  — one sentence for three conditions (no key, sealing switched off, a store that refused), and the reason reached only a log
+  the caller does not read. `SealOutcome` replaces `Option<String>` on the run: `NotDeclared`, `Sealed { digest }`, or
+  `NeverSealed { cause }`, and `SealFailure::code()` is `signing_key_absent` / `sealing_not_wired` / `seal_failed`. The run's
+  own door refuses a process that cannot seal **before** the assembly is built (`RunReceiptError::CannotSeal`, code
+  `signing_key_absent`, sentence naming `RIGORIX_HMAC_KEY`, nothing written and no step run), and a run that was dispatched
+  and then could not be sealed names its execution id and the state (`RunReceiptError::NotSealed`) instead of reporting a
+  missing digest. The three causes are decided before the store exists — a switched-off seal no longer writes a record into
+  the default directory that nobody has a store to read. The MCP response carries the cause too (`seal_cause`), so a client
+  that branches on `not_sealed` no longer has to guess that the missing thing is an environment variable.
 - **A state file is owner-only, a refusal names a line, and a resource URI is decoded before it is looked up** (#1658
   items 2, 6 and 7 — the three that were "reported, not reproduced", so each was measured first). Measured: with `umask 022`,
   `std::fs::write` gives **0644** and `create_dir_all` **0755**, so an audit envelope — prompt, paths, findings — was readable
