@@ -668,9 +668,10 @@ async fn a_verified_receipt_seals_one_attestation_outside_the_workspace() {
         .expect("a receipt naming this tree verifies");
 
     let digest = out
-        .attestation_digest
-        .clone()
-        .expect("a keyed run seals an attestation");
+        .seal
+        .digest()
+        .expect("a keyed run seals an attestation")
+        .to_string();
     assert_eq!(digest.len(), 64, "a sha256 in hex");
 
     // One record, in the state directory, named by the execution.
@@ -741,10 +742,22 @@ async fn without_a_key_no_attestation_is_written_and_no_digest_is_claimed() {
         .await
         .expect("an unsigned deployment still runs the work");
 
-    assert_eq!(
-        out.attestation_digest, None,
-        "an unsigned record cannot be verified by the only reader the module has, so none is claimed"
-    );
+    // #1675: the absence is not a bare `None` — it says which of the three conditions it is, and the
+    // cause names the variable an operator has to set.
+    match &out.seal {
+        crate::receipt::SealOutcome::NeverSealed { cause } => {
+            assert_eq!(cause.code(), "signing_key_absent");
+            assert!(
+                cause.sentence().contains("RIGORIX_HMAC_KEY"),
+                "the refusal names the variable: {}",
+                cause.sentence()
+            );
+        }
+        other => panic!(
+            "an unsigned run cannot be verified by the only reader this module has, \
+             so none is claimed and the reason is named: {other:?}"
+        ),
+    }
     assert!(
         !state_dir(&repo).join("attestations").exists(),
         "nothing is written when nothing can be signed"
@@ -755,6 +768,68 @@ async fn without_a_key_no_attestation_is_written_and_no_digest_is_claimed() {
         envelope.receipt_digest.is_some(),
         "the receipt reference is still there: the declaration was verified even though nothing \
          was sealed"
+    );
+}
+
+/// Sealing switched off is a **named** state, and it writes nothing (#1675, AC2's second cause).
+///
+/// Before #1675 a `seal: false` engine sealed into the default directory anyway: the value that meant
+/// "no directory named" also meant "sealing disabled", so the switch produced a record the caller had
+/// no store to read — and it reported the same `None` an unsigned run reports.
+#[tokio::test]
+async fn sealing_switched_off_is_reported_as_its_own_cause_and_writes_no_record() {
+    let repo = TempRepo::new();
+    let identity = crate::receipt::workspace_identity(&repo.root()).expect("the fixture is a repo");
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let captured: Arc<std::sync::Mutex<Option<audit_app::BuildEnvelopeInput>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    let policy = Arc::new(policy_recorder());
+    let orch = service(calls.clone(), captured.clone(), policy)
+        .await
+        // A key is present and would seal; the decision is what stops it, and the decision is what
+        // the run names. A key alone does not make the cause `signing_key_absent`.
+        .with_attestation_key(Some(KEY.to_string()))
+        .with_sealing_disabled();
+
+    let out = orch
+        .run_from_template(input(repo.root(), receipt_for(&identity, Uuid::new_v4())))
+        .await
+        .expect("a deployment that seals nothing still runs the work");
+
+    match &out.seal {
+        crate::receipt::SealOutcome::NeverSealed { cause } => {
+            assert_eq!(
+                cause.code(),
+                "sealing_not_wired",
+                "the cause is the switch, not the key: {cause}"
+            );
+        }
+        other => panic!("a declared receipt that was not sealed says so: {other:?}"),
+    }
+    assert_eq!(out.seal.state(), "never_sealed");
+    assert_eq!(out.seal.digest(), None);
+    // The record's directory is the assertion, not "a state directory exists": R0 keeps the
+    // declaration on the same path and that is a different artifact from the observation.
+    assert!(
+        !crate::receipt::default_state_dir(&repo.root())
+            .join("attestations")
+            .exists(),
+        "sealing switched off must not write a record nobody can read"
+    );
+    let envelope = captured.lock().unwrap().take().expect("envelope");
+    assert_eq!(
+        envelope.attestation_digest, None,
+        "the envelope carries no digest, because there is no record"
+    );
+    assert!(
+        envelope.receipt_digest.is_some(),
+        "the declaration was still verified and is still referenced"
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "and the work still ran once"
     );
 }
 
@@ -876,7 +951,7 @@ async fn the_same_observation_for_the_same_execution_is_already_sealed() {
         .await
         .expect("the second run seals the same record");
 
-    assert_eq!(first.attestation_digest, second.attestation_digest);
+    assert_eq!(first.seal, second.seal);
     assert_eq!(
         std::fs::read(&path).expect("the record still exists"),
         after_first,
@@ -903,7 +978,7 @@ async fn a_second_digest_for_the_same_execution_is_refused_and_the_seal_stands()
         .run_from_template(input(repo.root(), receipt_for(&identity, execution_id)))
         .await
         .expect("the first run seals");
-    let sealed = first.attestation_digest.clone().expect("sealed");
+    let sealed = first.seal.digest().expect("sealed").to_string();
     let path = state_dir(&repo)
         .join("attestations")
         .join(format!("{execution_id}.json"));
@@ -970,7 +1045,7 @@ async fn a_second_digest_for_the_same_execution_is_refused_and_the_seal_stands()
             },
         )) => {
             assert_eq!(named, execution_id.to_string());
-            assert_eq!(sealed, first.attestation_digest.clone().expect("sealed"));
+            assert_eq!(sealed, first.seal.digest().expect("sealed"));
             assert_ne!(
                 presented, sealed,
                 "a different observation is a different digest"

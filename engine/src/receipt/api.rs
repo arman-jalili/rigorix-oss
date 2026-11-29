@@ -72,6 +72,7 @@ use crate::receipt::application::service::{
 use crate::receipt::domain::attestation::Attestation;
 use crate::receipt::domain::receipt::Receipt;
 use crate::receipt::domain::refusal::ReceiptRefusal;
+use crate::receipt::domain::seal::{SealFailure, SealOutcome};
 
 /// What a host must decide before it submits a receipt, and nothing else.
 ///
@@ -88,9 +89,11 @@ pub struct RunReceiptConfig {
 
     /// The HMAC-SHA256 key the attestation and the audit envelope are signed with.
     ///
-    /// `None` means an **unsigned** run: the attestation store refuses to write (`Unsigned`), so a
-    /// receipt-gated execution with no key fails loudly instead of producing a record nobody can
-    /// verify. The caller that passes `None` gets that refusal, not an unsealed "success".
+    /// `None` (or an empty string) is a run that **cannot be sealed**, and this function refuses it
+    /// before dispatch with [`RunReceiptError::CannotSeal`], whose code is `signing_key_absent` and
+    /// whose sentence names [`crate::receipt::SIGNING_KEY_VARIABLE`] (#1675). Nothing is written and
+    /// no step runs: the alternative — the behaviour until #1675 — was to dispatch, fail to sign, and
+    /// report "the run produced no attestation digest" after the work had already been done.
     pub audit_key: Option<String>,
 
     /// The permission mode every spawned step is checked against.
@@ -145,11 +148,54 @@ pub enum RunReceiptError {
         detail: String,
     },
 
+    /// The run **cannot be sealed**, so it was refused before dispatch (#1675).
+    ///
+    /// A run that declares a receipt and cannot produce a signed observation is a run whose record
+    /// no verifier will ever read, and starting it spends the work to produce an answer nobody can
+    /// check. Before #1675 this case dispatched and then reported a missing digest; a caller had to
+    /// infer the missing signing key from a sentence about a digest.
+    ///
+    /// `cause` is [`SealFailure`], and its code is this error's [`RunReceiptError::code`].
+    CannotSeal {
+        /// Which of the three conditions made the seal impossible.
+        cause: SealFailure,
+    },
+
+    /// The run was dispatched and is **never sealed** — the absence carries its cause and its run
+    /// (#1675).
+    ///
+    /// Distinct from [`Self::CannotSeal`]: the work happened, and only the record is missing. The
+    /// execution id is in the error because the first question an operator asks about an unsealed run
+    /// is which run.
+    NotSealed {
+        /// The execution that ran and was not recorded.
+        execution_id: String,
+        /// Which of the three conditions produced the absence.
+        cause: SealFailure,
+    },
+
     /// The run happened, and the engine could not write or read back the observation.
     Infrastructure {
         /// The stage that failed, and the engine's own words.
         detail: String,
     },
+}
+
+impl RunReceiptError {
+    /// What a caller branches on: one token per fact, and for a seal it is the cause's own code.
+    ///
+    /// The seal variants return [`SealFailure::code`] rather than a name of their own, so there is
+    /// **one** vocabulary for "why is there no seal" — the same three strings a caller sees in
+    /// [`crate::receipt::SealOutcome`] — and the variant says *when* it was discovered.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Refused(_) => "receipt_refused",
+            Self::RefusedAtGate { .. } => "refused_at_gate",
+            Self::CannotSeal { cause } | Self::NotSealed { cause, .. } => cause.code(),
+            Self::Infrastructure { .. } => "infrastructure",
+        }
+    }
 }
 
 impl std::fmt::Display for RunReceiptError {
@@ -167,6 +213,19 @@ impl std::fmt::Display for RunReceiptError {
             Self::RefusedAtGate { step, code, detail } => write!(
                 f,
                 "the step {step} was refused before dispatch ({code}): {detail}"
+            ),
+            Self::CannotSeal { cause } => write!(
+                f,
+                "the run cannot be sealed ({}), so nothing was dispatched: {cause}",
+                cause.code()
+            ),
+            Self::NotSealed {
+                execution_id,
+                cause,
+            } => write!(
+                f,
+                "execution {execution_id} was dispatched and is never sealed ({}): {cause}",
+                cause.code()
             ),
             Self::Infrastructure { detail } => write!(f, "the run could not be recorded: {detail}"),
         }
@@ -220,9 +279,11 @@ fn build_local_audit_service(
 ///
 /// # Errors
 /// [`RunReceiptError::Refused`] when `verify` refuses the declaration — before the graph, before any
-/// state write, before anything is dispatched. [`RunReceiptError::Infrastructure`] when the run could
-/// not be recorded: no signing key, a state directory inside the workspace, a write failure, or an
-/// attestation that does not read back.
+/// state write, before anything is dispatched. [`RunReceiptError::CannotSeal`] when the process cannot
+/// produce a signed observation at all (no key, or sealing switched off), also before dispatch, and
+/// naming the cause. [`RunReceiptError::NotSealed`] when the run was dispatched and the seal then
+/// failed, carrying the execution id and the cause. [`RunReceiptError::Infrastructure`] for a state
+/// directory inside the workspace, a failed write, or an attestation that does not read back.
 pub async fn run_receipt(
     workspace: &Path,
     receipt: &Receipt,
@@ -270,6 +331,20 @@ pub async fn run_receipt(
     if !refusals.is_empty() {
         return Err(RunReceiptError::Refused(refusals));
     }
+    // ── The seal is decided before anything is built (#1675) ──
+    // A receipt is a promise that a verifier will be able to read what happened. Without a key there
+    // is no such record, so the run is refused here — before the assembly, before the graph, before a
+    // single state write — and the refusal names the variable. `Some("")` is the same fact as `None`
+    // and is read the same way, because the orchestrator filters an empty key (#1527) and a door that
+    // accepted `Some("")` would dispatch a run it could not seal.
+    let audit_key = match config.audit_key.as_deref() {
+        Some(key) if !key.trim().is_empty() => key.to_string(),
+        _ => {
+            return Err(RunReceiptError::CannotSeal {
+                cause: SealFailure::signing_key_absent(),
+            });
+        }
+    };
     // ── The governed assembly (ADR-025 D1) ──
     // Every seam, attached in one function in the engine, from the operator's own files. Before
     // #1625 this function built its own engine and attached no consequence gate at all, so a run
@@ -278,7 +353,7 @@ pub async fn run_receipt(
     let infrastructure = |detail: String| RunReceiptError::Infrastructure { detail };
     let state_dir =
         crate::gate::infrastructure::assembly::resolve_state_dir(&repo_root, &config.state_dir);
-    let audit_service = build_local_audit_service(&state_dir, config.audit_key.as_ref());
+    let audit_service = build_local_audit_service(&state_dir, Some(&audit_key));
     let planning: Arc<dyn crate::planning::application::service::PlanningPipelineService> =
         Arc::new(
             crate::planning::application::supplied_steps::SuppliedStepsPlanning::new(execution_id),
@@ -287,7 +362,7 @@ pub async fn run_receipt(
         crate::gate::infrastructure::assembly::GovernedAssemblyConfig {
             workspace: PathBuf::from(&repo_root),
             state_dir: state_dir.clone(),
-            audit_key: config.audit_key.clone(),
+            audit_key: Some(audit_key),
             permission_mode: config.permission_mode,
             host: "run-receipt",
             orchestrator: crate::orchestrator::domain::OrchestratorConfig::default(),
@@ -357,14 +432,32 @@ pub async fn run_receipt(
         });
     }
 
-    let receipt_digest = run
-        .receipt_digest
-        .clone()
-        .ok_or_else(|| infrastructure("the run produced no receipt digest".to_string()))?;
-    let attestation_digest = run
-        .attestation_digest
-        .clone()
-        .ok_or_else(|| infrastructure("the run produced no attestation digest".to_string()))?;
+    let receipt_digest = run.receipt_digest.clone().ok_or_else(|| {
+        // A receipt was declared by this function's own argument, so an absent digest is not a state
+        // a caller chose: it is the engine contradicting itself, and it says which run.
+        infrastructure(format!(
+            "execution {execution_id} was dispatched with a receipt and the run reported none"
+        ))
+    })?;
+    // The seal's answer is read as a state, not as an `Option` (#1675). `Sealed` carries the digest;
+    // `NeverSealed` carries why, and the why is what the caller needs — before this, all three
+    // conditions arrived here as the sentence "the run produced no attestation digest".
+    let attestation_digest = match &run.seal {
+        SealOutcome::Sealed { digest } => digest.clone(),
+        SealOutcome::NeverSealed { cause } => {
+            return Err(RunReceiptError::NotSealed {
+                execution_id: execution_id.to_string(),
+                cause: cause.clone(),
+            });
+        }
+        // `NotDeclared` is unreachable: this function submitted `receipt`. Reported as the engine
+        // disagreement it would be rather than folded into a cause that would be a guess.
+        SealOutcome::NotDeclared => {
+            return Err(infrastructure(format!(
+                "execution {execution_id} was dispatched with a receipt and reported no seal state"
+            )));
+        }
+    };
 
     // Read the observation back the way any verifier would: from the sealed bytes, through the
     // module's own two doors — the store's `get` for the location, `verify_attestation` for the

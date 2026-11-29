@@ -76,15 +76,18 @@ pub struct RunOutput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt_digest: Option<String>,
 
-    /// The digest of the signed attestation sealed for this run (#1527 P3).
+    /// What the seal produced, or why there is none (#1527 P3, #1675).
     ///
-    /// `None` when the run declared no receipt, when no signing key was wired, or when the store
-    /// refused — three states the log distinguishes and this field does not, because a digest is
-    /// either a reference to a record that exists or it is nothing. It is the same string the audit
-    /// envelope carries in `attestation_digest`, and it is a **reference**: the record lives in the
-    /// state directory, outside the workspace (ADR-024 §6), and is never copied here.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attestation_digest: Option<String>,
+    /// `NotDeclared` when the run declared no receipt; `Sealed { digest }` when the observation was
+    /// written, and the digest is a **reference** — the record lives in the state directory, outside
+    /// the workspace (ADR-024 §6), and is never copied here; `NeverSealed { cause }` when a receipt was
+    /// declared and the seal did not happen, with the cause named.
+    ///
+    /// Before #1675 this was `Option<String>`, and the absence of a digest collapsed three conditions
+    /// — no signing key, sealing switched off, a store that refused — into one `None`. Every caller
+    /// then received the same sentence about a digest and had to guess that what was missing was a key.
+    #[serde(default = "not_declared_seal")]
+    pub seal: crate::receipt::SealOutcome,
 
     /// The quality level this run's steps support, and whose claim it is (#1585).
     ///
@@ -97,6 +100,11 @@ pub struct RunOutput {
     /// fabricated (at both call sites) and unreachable (at every surface).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<crate::quality_gates::application::dto::ClassifyTestScopeOutput>,
+}
+
+/// A run that declared no receipt: the default for the paths that take an intent or a validation loop.
+fn not_declared_seal() -> crate::receipt::SealOutcome {
+    crate::receipt::SealOutcome::NotDeclared
 }
 
 /// The state of a run's audit evidence (#1480).

@@ -73,6 +73,13 @@ impl ExecuteHandler for ExecuteHandlerImpl {
             "receipt_digest": result.receipt_digest(),
             "attestation_digest": result.attestation_digest(),
             "receipt_state": result.receipt_state(),
+            // #1675: and when the state is `not_sealed`, why — the engine's token and sentence. A
+            // client that branches on `not_sealed` can now tell a missing key from a switched-off
+            // seal without reading the engine's log.
+            "seal_cause": result.seal_cause().map(|cause| serde_json::json!({
+                "code": cause.code(),
+                "detail": cause.sentence(),
+            })),
             // #1657: the step's **output** is returned, bounded. It was serialized into the DTO
             // and then dropped here, so `file_read` reported `Completed` with no content over both
             // MCP and HTTP — a success the caller could not use and could not tell from an empty
