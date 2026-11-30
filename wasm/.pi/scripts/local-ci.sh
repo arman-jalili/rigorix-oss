@@ -30,6 +30,7 @@ export -f cargo_compiled
 QUICK=false; RELEASE=false; STAGE=""; CRATE_FILTER=""; LIST_ONLY=false; SAVE_OUTPUT=false; AFFECTED=false
 SELF_TEST=false
 JSON_VERDICT=false; PROBE_EXIT=""; LOCK_FILE=""; JOBS=""
+SHOW_VERDICT=false; VERDICT_QUERY=""
 # Declared here, not beside the summary that fills them: `emit_verdict` counts them, and an array that
 # is not yet declared is an unbound variable under `set -u` — an empty array is fine, a missing one is
 # not (bash 3.2).
@@ -90,6 +91,71 @@ tree_dirty() {
     if [[ -n "$n" ]]; then echo "$n"; else echo "0"; fi
 }
 
+# ── the verdict outlives the run (#1679) ─────────────────────────────────────────────────────────
+# `--json` printed the object and wrote nothing, and `.pi/output/` is gitignored, so a number quoted in
+# a PR body could not be checked afterwards: the run that produced it had exited and its evidence was
+# gone. The harness gate solved this per head (#317 there) and this is the same answer — one file per
+# run, named by the UTC second and the head the verdict describes.
+#
+# Machine-local by design: it is evidence for the person who ran it, not a tracked artefact, so the
+# directory is ignored for the same reason `.pi/output/` is. `LOCAL_CI_RUNS_DIR` exists so a test can
+# point it at a temp directory — and so the self-test proves the write instead of trusting it.
+RUNS_DIR="${LOCAL_CI_RUNS_DIR:-$(tree_root)/.pi/.local-ci-runs}"
+
+# Write the object that is about to be printed. The path goes to **stderr**: stdout is the verdict
+# line, `local-ci --json | tail -1` is how it is consumed, and a second line on stdout would make the
+# object unparseable to every reader that already relies on that.
+persist_verdict() {  # $1 the object → prints "local-ci: verdict written to <path>" on stderr
+    local doc="$1" head path base n=1
+    head="$(tree_sha | cut -c1-12)"
+    if ! mkdir -p "$RUNS_DIR" 2>/dev/null; then
+        echo "local-ci: the verdict was NOT written — cannot create $RUNS_DIR" >&2
+        return 1
+    fi
+    base="$RUNS_DIR/$(date -u +%Y%m%dT%H%M%SZ)-${head}"
+    path="${base}.json"
+    # Two runs in the same second on the same head are two runs, not one file written twice: the
+    # second gets a suffix rather than overwriting the only copy of what the first measured.
+    while [[ -e "$path" ]]; do
+        n=$((n + 1))
+        path="${base}-${n}.json"
+    done
+    if ! printf '%s\n' "$doc" >"$path" 2>/dev/null; then
+        echo "local-ci: the verdict was NOT written — cannot write $path" >&2
+        return 1
+    fi
+    echo "local-ci: verdict written to $path" >&2
+    return 0
+}
+
+# Re-read a stored verdict by head: the one command that turns a PR body's "passed: N, failed: M" into
+# something a reviewer can check against the run instead of trusting. Exit 3 when nothing is stored —
+# a re-read that finds nothing must fail, or "no verdict" and "a verdict" would look the same.
+verdict_for() {  # $1 head prefix (empty → this tree) → prints the stored objects, one per line
+    local head="${1:-}" head12 f found=0
+    [[ -z "$head" ]] && head="$(tree_sha)"
+    if [[ "$head" == "unknown" ]]; then
+        echo "local-ci: --verdict: outside a git tree and no head given — pass --verdict=<head>" >&2
+        return 2
+    fi
+    head12="$(printf '%s' "$head" | cut -c1-12)"
+    if [[ ! -d "$RUNS_DIR" ]]; then
+        echo "local-ci: --verdict: no verdict directory at $RUNS_DIR — no run has written one here yet" >&2
+        return 3
+    fi
+    for f in "$RUNS_DIR"/*-"$head12"*.json; do
+        [[ -f "$f" ]] || continue
+        found=$((found + 1))
+        printf '%s\n' "$(<"$f")"
+    done
+    if [[ $found -eq 0 ]]; then
+        echo "local-ci: --verdict: $RUNS_DIR holds no verdict for $head12" >&2
+        return 3
+    fi
+    echo "local-ci: $found verdict(s) for $head12, from $RUNS_DIR" >&2
+    return 0
+}
+
 # ── the suite runs once (#1647, guardian-framework#105) ──────────────────────────────────────────
 # The `test` stage owns the suite; the validators that would run it again are told so by one flag,
 # exported once, and only when this run will actually execute that stage. A flag set unconditionally
@@ -115,8 +181,13 @@ emit_verdict() {
     dirty="$(tree_dirty)"
     echo -e "  ${BLUE}ℹ${NC} tree ${sha}, ${dirty} uncommitted path(s) — this verdict describes that tree and no other"
     if [[ "$JSON_VERDICT" == "true" ]]; then
-        printf '{"verdict":"%s","tree":"%s","dirty":%s,"passed":%s,"failed":%s,"not_judged":%s,"stage_seconds":%s,"wall_seconds":%s}\n' \
-            "$verdict" "$sha" "$dirty" "${PASSED:-0}" "${FAILED:-0}" "${#BUDGET_UNMEASURED[@]}" "${TABLE_TOTAL:-0}" "${DURATION:-0}"
+        local doc
+        doc="$(printf '{"verdict":"%s","tree":"%s","dirty":%s,"passed":%s,"failed":%s,"not_judged":%s,"stage_seconds":%s,"wall_seconds":%s}' \
+            "$verdict" "$sha" "$dirty" "${PASSED:-0}" "${FAILED:-0}" "${#BUDGET_UNMEASURED[@]}" "${TABLE_TOTAL:-0}" "${DURATION:-0}")"
+        printf '%s\n' "$doc"
+        # The same object, to a file, before this process exits (#1679). Not a second serialization:
+        # "the file and the terminal disagree" must not be possible, so the file is this string.
+        persist_verdict "$doc" || true
     fi
     return "$code"
 }
@@ -143,6 +214,8 @@ usage() {
     echo "  Budget: .pi/local-ci-budget.tsv holds a measured ceiling per stage; the run fails" >&2
     echo "  when a stage exceeds it." >&2
     echo "  --json: also print the verdict object, which carries the tree it was taken on." >&2
+    echo "          The object is also written to .pi/.local-ci-runs/<utc>-<head>.json (#1679)." >&2
+    echo "  --verdict[=<head>]  re-read a stored verdict instead of running (exit 3 if none stored)" >&2
 }
 
 while [[ $# -gt 0 ]]; do
@@ -171,6 +244,8 @@ while [[ $# -gt 0 ]]; do
             LOCK_FILE="$2"; shift 2 ;;
         --self-test) SELF_TEST=true; shift ;;
         --json) JSON_VERDICT=true; shift ;;
+        --verdict) SHOW_VERDICT=true; shift ;;
+        --verdict=*) SHOW_VERDICT=true; VERDICT_QUERY="${1#*=}"; shift ;;
         --probe-exit=*) PROBE_EXIT="${1#*=}"; shift ;;
         --probe-exit)
             [[ $# -ge 2 ]] || { echo "local-ci: --probe-exit requires a value" >&2; usage; exit 2; }
@@ -187,6 +262,12 @@ if [[ -n "$STAGE" && "$VALID_STAGES" != *" $STAGE "* ]]; then
     echo "local-ci: unknown stage '$STAGE'" >&2
     usage
     exit 2
+fi
+
+# A re-read is not a run: it takes no lock, builds nothing, and cannot write a verdict of its own.
+if [[ "$SHOW_VERDICT" == "true" ]]; then
+    verdict_for "$VERDICT_QUERY"
+    exit $?
 fi
 
 # ── the lock (#1552) ─────────────────────────────────────────────────────────
@@ -646,6 +727,9 @@ if [[ "$SELF_TEST" == "true" ]]; then
     # gate, and its numbers described neither the old tree nor the new one. The verdict names the
     # commit and the number of uncommitted paths, so a quoted number is checkable against its tree.
     sha="$(tree_sha)"
+    # Every verdict this self-test emits goes to the temp directory: a self-test that wrote into the
+    # repository's own evidence directory would leave a verdict describing the tree it is testing.
+    RUNS_DIR="$tmp/runs"
     check "the verdict's tree is a commit id or 'unknown'" \
         "$(printf '%s' "$sha" | grep -cE '^([0-9a-f]{40}|[0-9a-f]{64}|unknown)$')" "1"
     check "a git tree reports a real commit, not 'unknown'" \
@@ -669,6 +753,63 @@ if [[ "$SELF_TEST" == "true" ]]; then
         "$(printf '%s' "$verdict_line" | grep -c '"dirty":[0-9]')" "1"
     check "the --json verdict carries its verdict" \
         "$(printf '%s' "$verdict_line" | grep -c '"verdict":"passed"')" "1"
+
+    # ── the verdict outlives the run (#1679) ──
+    # A number in a PR body that cannot be re-read is a claim, not an artefact. The write is pointed at
+    # a temp directory so this asserts the mechanism, and the assertions are arranged so that deleting
+    # the write *and* the read fail separately: AC1 is the file, AC2 is the re-read.
+    head12="$(tree_sha | cut -c1-12)"
+    JSON_VERDICT=true emit_verdict passed 0 >"$tmp/emit.out" 2>"$tmp/emit.err" || true
+    written="$(tail -1 "$tmp/emit.out")"
+    written_path="$(sed -n 's/.*verdict written to //p' "$tmp/emit.err")"
+    # Not `cat A == cat B`: two missing files compare equal, and a vacuous pass is worse than a red.
+    check "AC1: the object printed is a verdict object, not blank" \
+        "$(printf '%s' "$written" | grep -c '^{\"verdict\":')" "1"
+    check "AC1: the write names a file that exists" \
+        "$([[ -f "${written_path:-/nonexistent}" ]] && echo present || echo absent)" "present"
+    check "AC1: the verdict the run prints is the verdict it writes" \
+        "$(cat "${written_path:-/nonexistent}" 2>/dev/null)" "$written"
+    # `<utc second>-<head12>(-<n>)?.json`: the name the issue asks for, plus the suffix two runs in one
+    # second need — asserted as the pattern, because the exact suffix depends on how fast this machine is.
+    check "AC1: the file is named by the head it describes" \
+        "$(basename "${written_path:-none}" | grep -cE "Z-$head12(-[0-9]+)?\\.json$")" "1"
+    check "AC1: the write says where it went, on stderr" \
+        "$(grep -c 'verdict written to' "$tmp/emit.err")" "1"
+    check "AC1: stdout still ends with one line of JSON, so --json | tail -1 works" \
+        "$(printf '%s' "$written" | python3 -c 'import json,sys; print(json.load(sys.stdin)["verdict"])')" "passed"
+    # Two runs, two files: a second run in the same UTC second must not overwrite the first.
+    before="$(ls "$RUNS_DIR" | wc -l | tr -d ' ')"
+    # `|| true`: a `failed` verdict returns 1 by design, and `set -e` would read that as the self-test
+    # failing — a test that dies on the behaviour it is asserting.
+    JSON_VERDICT=true emit_verdict failed 1 >/dev/null 2>&1 || true
+    after="$(ls "$RUNS_DIR" | wc -l | tr -d ' ')"
+    check "AC1: a second verdict in the same second is a second file" "$((after - before))" "1"
+    # AC2: the re-read is the command a reviewer runs — by head, and without running anything.
+    rerun="$(verdict_for "$(tree_sha)" 2>/dev/null)" && code=0 || code=$?
+    check "AC2: a stored verdict is re-readable by head" "$code" "0"
+    # Every stored verdict for that head, one per line — the count is the files', so the re-read cannot
+    # return the first and quietly drop the second.
+    check "AC2: the re-read returns one line per stored file" \
+        "$(printf '%s\n' "$rerun" | wc -l | tr -d ' ')" \
+        "$(ls "$RUNS_DIR"/*-"$head12"*.json | wc -l | tr -d ' ')"
+    check "AC2: and the object this run printed is among them, byte for byte" \
+        "$(printf '%s\n' "$rerun" | grep -cF "$written" | awk '{print ($1 >= 1) ? "found" : "missing"}')" "found"
+    check "AC2: a short head matches the file a full head wrote" \
+        "$(verdict_for "$head12" >/dev/null 2>&1; echo $?)" "0"
+    # And "nothing stored" must be its own answer, or a missing verdict would read like a verdict.
+    out="$(verdict_for "0000000000" 2>&1)" && code=0 || code=$?
+    check "AC2: an unseen head is exit 3, not an empty success" "$code" "3"
+    contains "AC2: the miss names the directory it searched" "$out" "$RUNS_DIR"
+    # The same command as the operator types it: a separate process, no run, no lock.
+    out="$(LOCAL_CI_RUNS_DIR="$tmp/absent" bash "$0" --verdict="$head12" 2>&1)" && code=0 || code=$?
+    check "AC2: --verdict on an empty directory is exit 3" "$code" "3"
+    contains "AC2: --verdict names the directory when no run has written one" "$out" "no verdict directory at"
+    mkdir -p "$tmp/held2"
+    echo "$$" > "$tmp/held2/pid"
+    echo "$tmp" > "$tmp/held2/tree"
+    out="$(LOCAL_CI_RUNS_DIR="$RUNS_DIR" bash "$0" --lock-file "$tmp/held2" --verdict="$head12" 2>/dev/null)" && code=0 || code=$?
+    check "AC2: a re-read needs no lock even while a run holds one" "$code" "0"
+    contains "AC2: and it returns the stored verdict" "$out" "\"verdict\":\"passed\""
     # The counter reads what cargo reported, not a line format it happens to print: a transcript with
     # no `Compiling` line in it at all still counts the crates its cargo invocations built (#1599).
     mkdir -p "$tmp/compiled"

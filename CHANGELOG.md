@@ -1,3 +1,12 @@
+- **A gate verdict is a file, not scrollback** (#1679). `local-ci --json` printed the object and wrote nothing, and
+  `.pi/output/` is gitignored, so a "passed: 126, failed: 0" quoted in a PR body could not be checked after the run that
+  produced it exited — the claim outlived its evidence. The object now goes to `.pi/.local-ci-runs/<utc second>-<head>.json`
+  as the **same string** that is printed (not a second serialization, so the file and the terminal cannot disagree), the
+  path is named on **stderr** so `local-ci --json | tail -1` still parses, and a second run in the same second gets a `-2`
+  suffix rather than overwriting the only copy of what the first measured. `--verdict[=<head>]` re-reads what was stored —
+  one command, no lock and no build, exit **3** when nothing is stored, because "no verdict" and "a verdict" must not look
+  the same. The directory is ignored for the reason `.pi/output/` is, plus one the earlier design did not have to face: the
+  gate's own verdict counts uncommitted paths, so a run's own artefact must not make the next verdict describe a dirty tree.
 - **A run that cannot be sealed is refused before it starts, and the absence of a digest says which of three conditions it
   is** (#1675). Measured: a host started without `RIGORIX_HMAC_KEY` accepted a receipt, dispatched the run, wrote
   `state/receipts/<id>.json`, ran the step, and answered `Infrastructure { detail: "the run produced no attestation digest" }`

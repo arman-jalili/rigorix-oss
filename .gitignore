@@ -108,3 +108,9 @@ wasm/pkg/
 # The lock a run holds (#1647). Untracked and now unrepresentable in the index by rule
 # (validate-repo-hygiene.sh rules 3 and 4); this line is convenience, not the control.
 .pi/.local-ci.lock/
+
+# The verdict each `--json` run writes (#1679): `<utc second>-<head>.json`. Machine-local evidence for
+# the person who ran the gate — the same reason `.pi/output/` is ignored — and ignored rather than
+# merely untracked, because the gate's own verdict counts uncommitted paths and a run's own artefact
+# must not make the next verdict describe a dirty tree.
+.pi/.local-ci-runs/
