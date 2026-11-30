@@ -7,6 +7,13 @@
   one command, no lock and no build, exit **3** when nothing is stored, because "no verdict" and "a verdict" must not look
   the same. The directory is ignored for the reason `.pi/output/` is, plus one the earlier design did not have to face: the
   gate's own verdict counts uncommitted paths, so a run's own artefact must not make the next verdict describe a dirty tree.
+- **The `packaged-surface` stage is priced, so the cost gate stops failing on a stage nobody watched** (#1681). The
+  stage ran 3.5 job-minutes on run `45500255709` (main at `06c710e8`, 1 leg) and `.github/ci-budgets.tsv` had no row for
+  it, so `ci_budget_report.sh` failed every observation with *"an unpriced stage is a cost nobody is watching"* — a gate
+  that is red on its own coverage rather than on a regression. The row is `4`, set from that run per the file's own rule
+  (worst run measured, rounded up: a contended 3.5 is a conservative ceiling), and the report now prices it
+  (`packaged-surface 3.5 / 4 ok`) with the run exiting 0. Measured both ways: deleting the row returns the finding, and a
+  row without `set_from` fails on the row itself.
 - **A run that cannot be sealed is refused before it starts, and the absence of a digest says which of three conditions it
   is** (#1675). Measured: a host started without `RIGORIX_HMAC_KEY` accepted a receipt, dispatched the run, wrote
   `state/receipts/<id>.json`, ran the step, and answered `Infrastructure { detail: "the run produced no attestation digest" }`
