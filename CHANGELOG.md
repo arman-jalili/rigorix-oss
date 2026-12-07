@@ -1,3 +1,44 @@
+## [1.17.0] - 2026-12-08
+
+### Added
+
+- **`ExecutionStatus::NothingRan` — a run whose declared steps produced no task result is not `Completed`** (#1688).
+  The rule was `if task_results.is_empty() { Completed }` on both entry points and, in its own wording, on the resume path
+  ("no failed node" ⇒ `Completed`, even when no node had reached a terminal state). That is how 37 settlements came to read
+  `Completed` beside an attestation whose every step said `no result for step '<id>'`: a status asserted by absence, on the
+  field a host publishes. The new outcome is a variant, not a sentence, so every match had to answer for it — the compiler
+  found three (`make_final_state`, and twice in the MCP facade), none behind a wildcard, and `is_terminal()` lists it
+  explicitly while `is_nothing_ran()` says what it is. A pause stays `PendingApproval` and a plan that declared nothing stays
+  `Completed`. **Public API: a new variant of a public enum — the minor above, not a patch.** A host pinned to `=1.16.1` must
+  decide what the new outcome means before it can read one.
+
+### Fixed
+
+- **A step's observed effect is the write, and the window that observes it opens when the node starts** (#1686). The
+  dispatcher marked a node `Running` in its session and told nobody: progress was published only on a terminal status, and
+  the effect recorder opens a step's window on `Running` and closes it on the terminal one — so the per-step set was empty on
+  every run, even when the file was in the tree. Measured: run-level `observed_effects` carried `marker.txt` with its digest
+  while `steps[0].observed_effects` was `[]`, in the same record. The transition is now published where it happens.
+- **The met claim is about the tree the receipt named** (#1687). #1676's sentence — `expectation_met: true`,
+  `observed_effects: []`, the file in the process's own directory — is now impossible: a declared effect that the named tree
+  does not show makes the step's expectation unmet, and the detail names the tree and, when the file exists in the process's
+  base instead, that path too. The claim is decided against the declaration ("what must be true afterwards"), not against the
+  delta ("what changed"), which differ in both directions. No base is chosen: `write_base()` is untouched and ADR-027 stays
+  parked.
+- **The signed envelope's `file_paths` is what the run observed, not a regex over its prose** (#1680, #1686).
+  `extract_file_paths` scanned `task_results[].output` against a fixed extension list with no `.txt` and no right-hand
+  boundary, so a `.txt` write was attested as nothing and `notes.cpp` was recorded as `notes.c` — a wrong path in a signed
+  record, which is worse than a missing one. The envelope now carries the same set the attestation is sealed from. A run with
+  no effect recorder (the LLM/CLI path) reports no paths rather than a list inferred from its own sentences.
+
+### Changed
+
+- **`run_receipt`'s own surface test runs a tool that exists.** `tests/run_receipt_surface.rs` submitted
+  `tool: "file-read"`; the dispatchable name is `file_read`, so the step could not succeed and the test's digest-only
+  assertions never noticed. Two new tests run a real `file_write` and assert the four things the epic is about — the file
+  with its declared content, exactly one task result, the met claim against the file system, and the observed effect with a
+  digest — with a negative control in the same file: a step whose output names a path it did not write records no effect.
+
 - **A gate verdict is a file, not scrollback** (#1679). `local-ci --json` printed the object and wrote nothing, and
   `.pi/output/` is gitignored, so a "passed: 126, failed: 0" quoted in a PR body could not be checked after the run that
   produced it exited — the claim outlived its evidence. The object now goes to `.pi/.local-ci-runs/<utc second>-<head>.json`
@@ -171,8 +212,6 @@ The release train is `rigorix-engine` / `rigorix-mcp` / `rigorix-cli` /
 the Docker image behind `action.yml`; its version is the version of the engine it
 adapts. It was outside the train until 1.11.0, which is why its numbers jump from
 1.4.0 to 1.11.0 — for seven weeks it was skipped as "already published".
-
-## [Unreleased]
 
 ## [1.16.1] - 2026-11-18
 
