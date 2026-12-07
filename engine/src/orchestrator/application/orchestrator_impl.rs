@@ -1022,19 +1022,10 @@ impl OrchestratorService for OrchestratorServiceImpl {
         }
 
         // 6. Determine final status
-        let final_status = if task_results.is_empty() {
-            ExecutionStatus::Completed
-        } else {
-            let f = task_results.iter().any(|t| t.status == TaskStatus::Failure);
-            let s = task_results.iter().any(|t| t.status == TaskStatus::Success);
-            if f && s {
-                ExecutionStatus::PartialFailure
-            } else if f {
-                ExecutionStatus::Failed
-            } else {
-                ExecutionStatus::Completed
-            }
-        };
+        // #1688: the same rule as the receipt path. A plan that produced nodes and no result is not a
+        // completed run.
+        let final_status =
+            Self::terminal_status(graph_for_quality.nodes().count(), &task_results, false);
 
         // 7. Save final state (legacy single-flow path — no parallel
         // execution-state map in scope, so None for exec_node_states)
@@ -1622,21 +1613,16 @@ impl OrchestratorService for OrchestratorServiceImpl {
 
         // 4. Determine final status — approval-paused executions are NOT
         // terminal: they are resumable via `approve_execution`.
-        let final_status = if approval_pending {
-            ExecutionStatus::PendingApproval
-        } else if task_results.is_empty() {
-            ExecutionStatus::Completed
-        } else {
-            let f = task_results.iter().any(|t| t.status == TaskStatus::Failure);
-            let s = task_results.iter().any(|t| t.status == TaskStatus::Success);
-            if f && s {
-                ExecutionStatus::PartialFailure
-            } else if f {
-                ExecutionStatus::Failed
-            } else {
-                ExecutionStatus::Completed
-            }
-        };
+        // #1688: one rule, in `helpers::terminal_status`, deciding both the empty case and the rest.
+        // A run that declared steps and recorded no result did not complete, and it says so.
+        let final_status = Self::terminal_status(input.steps.len(), &task_results, approval_pending);
+        if final_status == ExecutionStatus::NothingRan {
+            tracing::warn!(
+                %execution_id,
+                declared = input.steps.len(),
+                "no step produced a task result; the run is not Completed"
+            );
+        }
 
         // 5. Save final state — for an approval pause, persist the graph +
         // node states + approved set so a DIFFERENT process can resume the

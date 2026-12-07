@@ -118,21 +118,15 @@ impl OrchestratorServiceImpl {
                     })
                     .await
                 {
-                    Ok(state) => {
-                        let failed = state
-                            .node_states
-                            .values()
-                            .filter(|st| {
-                                st.status == crate::execution_engine::domain::NodeStatus::Failed
-                            })
-                            .count();
-                        if failed > 0 {
-                            ExecutionStatus::PartialFailure
-                        } else {
-                            ExecutionStatus::Completed
-                        }
-                    }
-                    Err(_) => ExecutionStatus::Completed,
+                    // #1688: the resume path decides by the same rule as the fresh one. It used to
+                    // answer `Completed` for a session that held no terminal node at all — an
+                    // approval granted for a step that then never dispatched — which is the second
+                    // half of "a run that ran nothing is not Completed".
+                    Ok(state) => Self::resumed_status(&state.node_states),
+                    // The state could not be read after a resume that reported success. Reporting
+                    // `Completed` here was a third guess; the honest answer is that nothing was
+                    // observed to have run.
+                    Err(_) => ExecutionStatus::NothingRan,
                 }
             } else {
                 ExecutionStatus::PendingApproval
