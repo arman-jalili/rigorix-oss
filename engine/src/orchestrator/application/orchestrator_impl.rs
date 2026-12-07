@@ -308,6 +308,34 @@ impl OrchestratorServiceImpl {
                 )
             };
 
+            // ── The claim is about the tree the receipt named (#1687) ──
+            // The delta above answers "what changed"; this answers "what the declaration promised",
+            // and they are different facts in both directions: a step that writes a file back to the
+            // content it already had changes nothing and still met its declaration, and a step that
+            // reports success while the declared path is absent from the named tree met nothing —
+            // #1676's sentence, where a met expectation stood beside an empty observed set and the
+            // file was in the process's own directory.
+            let gaps = effects::declared_gaps(
+                std::path::Path::new(&input.repo_root),
+                &step.declared_effects,
+            );
+            let (met, detail) = if gaps.is_empty() {
+                (met, detail)
+            } else {
+                let sentence = gaps
+                    .iter()
+                    .map(|gap| gap.sentence(std::path::Path::new(&input.repo_root)))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                (
+                    false,
+                    Some(match detail {
+                        Some(reason) => format!("{reason}; {sentence}"),
+                        None => sentence,
+                    }),
+                )
+            };
+
             builder.observe_step(crate::receipt::ObservedStep {
                 step_id: step.id.clone(),
                 observed_effects,
