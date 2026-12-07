@@ -1615,7 +1615,8 @@ impl OrchestratorService for OrchestratorServiceImpl {
         // terminal: they are resumable via `approve_execution`.
         // #1688: one rule, in `helpers::terminal_status`, deciding both the empty case and the rest.
         // A run that declared steps and recorded no result did not complete, and it says so.
-        let final_status = Self::terminal_status(input.steps.len(), &task_results, approval_pending);
+        let final_status =
+            Self::terminal_status(input.steps.len(), &task_results, approval_pending);
         if final_status == ExecutionStatus::NothingRan {
             tracing::warn!(
                 %execution_id,

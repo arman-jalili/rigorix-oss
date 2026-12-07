@@ -275,10 +275,7 @@ impl DeclaredGap {
                 self.path,
                 self.declared_digest.as_deref().unwrap_or("(none)")
             ),
-            (None, Some(path)) => format!(
-                "{head}; it is at {}, outside that tree",
-                path.display()
-            ),
+            (None, Some(path)) => format!("{head}; it is at {}, outside that tree", path.display()),
             (None, None) => format!("{head}; it is not in that tree"),
         }
     }
@@ -302,21 +299,16 @@ pub(super) fn declared_gaps(
             .cloned();
         let as_path = Path::new(path);
         let relative_to_tree = if as_path.is_absolute() {
-            as_path
-                .strip_prefix(root)
-                .ok()
-                .map(|p| p.to_path_buf())
+            as_path.strip_prefix(root).ok().map(|p| p.to_path_buf())
         } else {
             Some(as_path.to_path_buf())
         };
-        let observed = relative_to_tree
-            .as_deref()
-            .and_then(|relative| {
-                let relative = relative.to_string_lossy().to_string();
-                read_without_following_links(root, &relative)
-                    .ok()
-                    .map(|bytes| crate::receipt::sha256_hex(&bytes))
-            });
+        let observed = relative_to_tree.as_deref().and_then(|relative| {
+            let relative = relative.to_string_lossy().to_string();
+            read_without_following_links(root, &relative)
+                .ok()
+                .map(|bytes| crate::receipt::sha256_hex(&bytes))
+        });
         let satisfied = match (&observed, &declared_digest) {
             (Some(observed), Some(declared)) => observed == declared,
             (Some(_), None) => true,

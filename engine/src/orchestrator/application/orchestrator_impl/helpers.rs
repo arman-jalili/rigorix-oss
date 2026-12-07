@@ -174,12 +174,8 @@ impl OrchestratorServiceImpl {
         if declared_steps > 0 && task_results.is_empty() {
             return ExecutionStatus::NothingRan;
         }
-        let failed = task_results
-            .iter()
-            .any(|t| t.status == TaskStatus::Failure);
-        let succeeded = task_results
-            .iter()
-            .any(|t| t.status == TaskStatus::Success);
+        let failed = task_results.iter().any(|t| t.status == TaskStatus::Failure);
+        let succeeded = task_results.iter().any(|t| t.status == TaskStatus::Success);
         match (failed, succeeded) {
             (true, true) => ExecutionStatus::PartialFailure,
             (true, false) => ExecutionStatus::Failed,
@@ -390,7 +386,6 @@ impl OrchestratorServiceImpl {
         }
         Some(intent.to_string())
     }
-
 
     /// GAP-M-13: deterministic capture of the resolved planning inputs for
     /// the audit envelope, gated on `capture_planning_prompt`. The planning

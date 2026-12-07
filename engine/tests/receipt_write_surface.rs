@@ -21,8 +21,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rigorix_engine::permission::domain::PermissionMode;
 use rigorix_engine::receipt::{
-    BudgetDeclared, DeclaredEffect, Expectation, Receipt, ReceiptStep, RunReceiptConfig,
-    Sandbox, SandboxRegime, Workspace, WorkspaceKind, run_receipt,
+    BudgetDeclared, DeclaredEffect, Expectation, Receipt, ReceiptStep, RunReceiptConfig, Sandbox,
+    SandboxRegime, Workspace, WorkspaceKind, run_receipt,
 };
 
 const MARKER: &str = "marker.txt";
@@ -274,7 +274,6 @@ async fn a_step_whose_prose_names_a_path_it_did_not_write_records_no_effect() {
         !fixture.root().join("phantom.rs").exists(),
         "the fixture must not write the path its prose names"
     );
-
 
     let observed = &output.attestation.steps()[0];
 

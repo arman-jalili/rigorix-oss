@@ -26,7 +26,9 @@ fn result(status: TaskStatus) -> TaskResult {
     }
 }
 
-fn node(status: crate::execution_engine::domain::NodeStatus) -> crate::execution_engine::domain::NodeExecutionState {
+fn node(
+    status: crate::execution_engine::domain::NodeStatus,
+) -> crate::execution_engine::domain::NodeExecutionState {
     let mut state = crate::execution_engine::domain::NodeExecutionState::new(
         Uuid::new_v4(),
         "step".to_string(),

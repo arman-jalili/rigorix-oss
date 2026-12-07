@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rigorix_engine::permission::domain::PermissionMode;
 use rigorix_engine::receipt::{
-    BudgetDeclared, DeclaredEffect, Expectation, Receipt, ReceiptStep, RunReceiptConfig,
-    Sandbox, SandboxRegime, Workspace, WorkspaceKind, run_receipt,
+    BudgetDeclared, DeclaredEffect, Expectation, Receipt, ReceiptStep, RunReceiptConfig, Sandbox,
+    SandboxRegime, Workspace, WorkspaceKind, run_receipt,
 };
 
 const MARKER: &str = "marker.txt";
@@ -320,12 +320,7 @@ async fn one_door_says_what_it_observed_in_the_tree_the_receipt_named() {
     }
 
     // The sealed bytes, as any verifier reads them — not the value the builder returned.
-    for (label, id) in [
-        ("A", id_a),
-        ("B", id_b),
-        ("C", id_c),
-        ("D", id_d),
-    ] {
+    for (label, id) in [("A", id_a), ("B", id_b), ("C", id_c), ("D", id_d)] {
         let path = fixture
             .state_dir
             .join("attestations")
@@ -340,7 +335,8 @@ async fn one_door_says_what_it_observed_in_the_tree_the_receipt_named() {
     // The two runs differ in something the record can see, so the CWD is the variable that matters
     // for the sentence a host reads after a write.
     assert_ne!(
-        sentences[0].effects, sentences[1].effects,
+        sentences[0].effects,
+        sentences[1].effects,
         "the two runs must not record the same effects; if they do, the CWD is not the variable\n\
          A: {}\nB: {}",
         sentences[0].render(),
