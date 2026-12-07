@@ -318,31 +318,6 @@ impl OrchestratorServiceImpl {
         Some(intent.to_string())
     }
 
-    /// Extract file paths from task result outputs.
-    /// Uses simple heuristics to find file path patterns in node output text.
-    pub(super) fn extract_file_paths(task_results: &[TaskResult]) -> Vec<String> {
-        let mut paths: Vec<String> = Vec::new();
-        let path_re = regex::Regex::new(
-            r#"(?:^|\s)((?:\.[/\\])?[a-zA-Z0-9_\-./\\]+\.(?:rs|ts|js|py|go|rb|java|kt|swift|c|cpp|h|hpp|toml|json|yaml|yml|md|css|scss|html|svelte|vue))(?::\d+(?::\d+)?)?"#
-        ).ok();
-        for task in task_results {
-            if let Some(ref output) = task.output
-                && let Some(ref re) = path_re
-            {
-                for cap in re.captures_iter(output) {
-                    let path = cap.get(1).map(|m| m.as_str().to_string());
-                    if let Some(p) = path {
-                        // Remove trailing line/column numbers
-                        let clean = p.split(':').next().unwrap_or(&p).to_string();
-                        if !paths.contains(&clean) {
-                            paths.push(clean);
-                        }
-                    }
-                }
-            }
-        }
-        paths
-    }
 
     /// GAP-M-13: deterministic capture of the resolved planning inputs for
     /// the audit envelope, gated on `capture_planning_prompt`. The planning

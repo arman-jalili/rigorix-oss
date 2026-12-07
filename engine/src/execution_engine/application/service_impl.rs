@@ -124,22 +124,39 @@ async fn spawn_concurrent_node(
     hook_runner: &Option<Arc<dyn HookRunnerService>>,
     effect_key: Option<String>,
     enforce_permission: bool,
+    // Called with the state as the node leaves `Ready`, before the tool runs (#1686).
+    //
+    // This is a parameter rather than a call inside the function because the progress registry is the
+    // service's, and the free function has no `&self`: passing the one callback is smaller than
+    // moving the dispatcher into the impl, and it keeps the notification at the transition it
+    // describes instead of at the call site, where the node may already have finished.
+    on_running: &(dyn Fn(NodeExecutionState) + Sync),
 ) -> Result<(), ExecutionError> {
     let node = match graph.get_node(node_id).cloned() {
         Some(n) => n,
         None => return Ok(()),
     };
 
-    // Mark running in session
-    {
+    // Mark running in the session, and publish that transition.
+    //
+    // Before #1686 the state changed here and nobody was told: `notify_progress` was called only on
+    // a terminal status, so an observer keyed on `Running` — the effect recorder, which opens a
+    // step's window on it and closes it on the terminal status — saw no window at all, and every
+    // step's observed set came back empty. Measured: one `file_write` in the named tree produced a
+    // run-level effect and an empty per-step one, on every path.
+    let running = {
         let mut s = sessions.lock().map_err(|e| ExecutionError::InternalError {
             detail: format!("Lock error: {e}"),
         })?;
-        if let Some(session) = s.get_mut(&dag_id)
-            && let Some(state) = session.node_states.get_mut(&node_id)
-        {
-            state.mark_running();
-        }
+        s.get_mut(&dag_id).and_then(|session| {
+            session.node_states.get_mut(&node_id).map(|state| {
+                state.mark_running();
+                state.clone()
+            })
+        })
+    };
+    if let Some(state) = running {
+        on_running(state);
     }
 
     let start = std::time::Instant::now();

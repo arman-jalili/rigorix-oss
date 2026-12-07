@@ -159,6 +159,7 @@ impl ParallelExecutionServiceImpl {
                 &self.hook_runner,
                 effect_key,
                 config.enable_enforcement,
+                &|state| self.notify_progress(dag_id, node_id, state, total_nodes),
             )
             .await?;
         }
@@ -364,6 +365,7 @@ impl ParallelExecutionServiceImpl {
                     &self.hook_runner,
                     effect_key,
                     config.enable_enforcement,
+                    &|state| self.notify_progress(dag_id, next_id, state, total_nodes),
                 )
                 .await?;
             }

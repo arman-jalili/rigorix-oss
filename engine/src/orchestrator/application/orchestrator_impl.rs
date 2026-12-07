@@ -573,6 +573,7 @@ impl OrchestratorServiceImpl {
         author: Option<String>,
         identity: Option<crate::identity::domain::IdentityRef>,
         references: EnvelopeReferences,
+        observed_paths: &[String],
     ) -> EvidenceStatus {
         let Some(ref audit) = self.audit_service else {
             return EvidenceStatus::NotRequested;
@@ -614,7 +615,11 @@ impl OrchestratorServiceImpl {
                 git_branch: record.context.git_branch.clone(),
                 model_version: record.planning.model_version.clone(),
                 planning_prompt_content: self.planning_prompt_content(&record.planning),
-                file_paths: Self::extract_file_paths(&record.task_results),
+                // What the run observed it changed, never what a step said about itself (#1680,
+                // #1686). This field used to be a regex over `task_results[].output`, so a `.txt`
+                // write was attested as nothing and `notes.cpp` was recorded as `notes.c`; a run with
+                // no observer now reports no paths, which is the fact rather than a guess.
+                file_paths: observed_paths.to_vec(),
                 metadata: self.isolation_metadata(),
                 scoring_results: self.collect_scoring_results(record.execution_id).await,
                 receipt_digest: references.receipt_digest,
@@ -1143,6 +1148,10 @@ impl OrchestratorService for OrchestratorServiceImpl {
                 input.author.clone(),
                 input.identity.as_ref().map(IdentityRef::from_claim),
                 EnvelopeReferences::none(),
+                // No effect recorder on this path: the envelope carries no file list rather than a
+                // list inferred from prose. Giving this route an observer is a separate change, and
+                // until it has one, "nothing was observed" is the only true sentence available.
+                &[],
             )
             .await;
 
@@ -1760,6 +1769,10 @@ impl OrchestratorService for OrchestratorServiceImpl {
             (Some(recorder), Some(verified)) => Some(recorder.finish(verified.receipt())),
             _ => None,
         };
+        let observed_paths: Vec<String> = observations
+            .as_ref()
+            .map(|o| o.run.iter().map(|e| e.path.clone()).collect())
+            .unwrap_or_default();
         let seal = self.seal_attestation(
             &input,
             verified_receipt.as_ref(),
@@ -1779,6 +1792,9 @@ impl OrchestratorService for OrchestratorServiceImpl {
                     receipt_digest: receipt_digest.clone(),
                     attestation_digest: seal.digest().map(str::to_string),
                 },
+                // The same set the attestation was sealed from: one observation, two records, so an
+                // envelope and the attestation beside it cannot disagree about what the run wrote.
+                &observed_paths,
             )
             .await;
 
