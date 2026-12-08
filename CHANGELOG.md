@@ -19,8 +19,9 @@ without moving its tag. No engine behaviour changed; the public API is untouched
   reports the checker's answer; `--print` is the read-only form and says on stderr that nothing was written; a document
   that already passes is refused unless `--force`, because rewriting a passing record is a change to a record.
 - **`wasi/ci/record-digest.sh`** (#1702): records the WASI artifact's digest *before* the tag exists, and refuses on any
-  host but the release's platform — the artifact is reproducible per host, not across hosts (measured: 7eac2eaf… at
-  1,908,177 B on `ubuntu-latest`, eaf3e41e… at 1,908,406 B on macOS for the same tree).
+  host but the release's platform — the artifact is reproducible per host, not across hosts: `docs/releases/1.17.0.md`
+  records both numbers for one tree, 229 bytes apart. No digest is abbreviated in this section, because a prefix in a
+  release section reads as that release's artifact (#1509, and the rule that caught this line after `v1.18.0` was cut).
 - **`verify-digest.yml`** (#1702): rebuilds the tagged tree on `ubuntu-latest` and compares it with the recorded number.
   `v1.17.0`'s row was closed by it — the tag's own tree reproduces the published digest byte for byte.
 
