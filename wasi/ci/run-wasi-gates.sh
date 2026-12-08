@@ -50,6 +50,9 @@ if [ "$MODE" = "self-test" ]; then
   bash "$HERE/check-no-builder-paths.sh" --self-test
   bash "$HERE/check-release-asset.sh" --self-test
   bash "$HERE/check-recorded-digest.sh" --self-test
+  # The recorder's refusals — a prefix is not a digest, a tag already cut cannot be given a number,
+  # another host builds another artifact — are asserted beside the guard that reads what it writes.
+  bash "$HERE/record-digest.sh" --self-test
   bash "$HERE/check-responsibility-matrix.sh" --self-test
   # The contract's seeds: a moving clock, a leaking stdout, and a `proc_exit` that returns.
   if node "$HERE/embedder-contract.mjs" --self-test "$MODULE" >/dev/null 2>&1; then
@@ -122,6 +125,25 @@ step "recorded digests (a prefix is not a pin, asked before any tag exists)"
 # without lying about what built the artifacts. The half that needs no page runs here, on every
 # `main` and every pull request.
 bash "$HERE/check-recorded-digest.sh" --pre-tag
+# #1702: and the number the docs carry for the newest release must be what this tree builds — the
+# claim a pre-tag recording makes. On a host that is not the release's the recorder refuses by name,
+# rather than comparing two artifacts that differ for a reason unrelated to the tree (measured: one
+# tree, 1,908,177 B on ubuntu-latest, 1,908,406 B on macOS).
+NEWEST="$(grep -oE '^## \[[0-9]+\.[0-9]+\.[0-9]+\]' "$ROOT/CHANGELOG.md" | head -1 | sed -E 's/^## \[([0-9.]+)\]/\1/')"
+if [ -n "${NEWEST:-}" ]; then
+  # A gate that is not applicable is named and not counted as a pass — the same rule this file states
+  # for claim 12. The digest is the *release platform's* artifact, so a host that builds a different
+  # one cannot answer the question, and failing here would report the laptop rather than the tree.
+  if [ "$(uname -s)" = "Linux" ]; then
+    bash "$HERE/record-digest.sh" --verify "$NEWEST" --platform ubuntu-latest || {
+      echo "✗ the digest recorded for $NEWEST is not what this tree builds" >&2
+      exit 1
+    }
+  else
+    printf '   ⏭  claim 14 not applicable: the digest for %s is built on ubuntu-latest, and this host is %s.\n' "$NEWEST" "$(uname -s)"
+    printf '      Ask it on a Linux host: bash wasi/ci/record-digest.sh --verify %s --platform ubuntu-latest\n' "$NEWEST"
+  fi
+fi
 
 step "release asset and recorded digest (the release carried it, and the docs say so)"
 # Claim 6 is a string in YAML and claim 12 is a file on a release page. The first was green for
