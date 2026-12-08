@@ -230,7 +230,12 @@ do_self_test() {
   tmp="$ST_TMP"
   # The scratch dir is deleted when the script exits: `local` would be gone by then, so the trap reads
   # a variable that outlives the function.
-  trap 'find "$ST_TMP" -type f -delete 2>/dev/null; rmdir "$ST_TMP" 2>/dev/null' EXIT
+  # The cleanup is not the verdict. `find -type f -delete` leaves the scratch repository's empty
+  # directories behind, `rmdir` then fails on a non-empty directory, and a failing last command in an
+  # EXIT trap becomes the script's exit status — so a self-test that passed 11/11 exited 1 (measured,
+  # run 48075116033; the same script exited 1 here, hidden by `| tail`). The tree is removed with one
+  # call that cannot fail, and the trap says so.
+  trap 'python3 -c "import shutil,sys;shutil.rmtree(sys.argv[1],ignore_errors=True)" "$ST_TMP" || true' EXIT
   # A fixture artifact: the digest is the subject here, and a real build would test cargo.
   printf 'wasm fixture\n' > "$tmp/artifact.wasm"
   local good bad
@@ -338,7 +343,8 @@ do_self_test() {
 
   local total=11
   printf 'self-test: %d/%d assertions\n' "$ok" "$total"
-  [ "$ko" -eq 0 ] || exit 1
+  if [ "$ko" -ne 0 ]; then exit 1; fi
+  exit 0
 }
 
 case "$MODE" in
