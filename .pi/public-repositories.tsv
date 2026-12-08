@@ -33,9 +33,7 @@ rigorix-sdk	repository	gh repo view arman-jalili/rigorix-sdk --json visibility �
 authority-demo	repository	gh repo list arman-jalili --visibility public → present (2026-11-11)
 payouts-demo	repository	gh repo list arman-jalili --visibility public → present (2026-11-11)
 conference-demo	repository	gh repo list arman-jalili --visibility public → present (2026-11-11)
-migration-demo	repository	gh repo list arman-jalili --visibility public → present (2026-11-11)
 payments-demo	repository	gh repo list arman-jalili --visibility public → present (2026-11-11)
-health-policy-simulator	repository	gh repo list arman-jalili --visibility public → present (2026-11-11)
 # a crate name is not a repository name: publishing a package does not publish a Git repository,
 # and conflating them would force an exception per crate
 rigorix-engine	artifact	crates.io /api/v1/crates/rigorix-engine → 200 (published crate)
@@ -44,7 +42,6 @@ rigorix-mcp	artifact	crates.io → 200
 rigorix-actions	artifact	crates.io → 200
 rigorix-schemas	artifact	crates.io → 200
 rigorix-verifier	artifact	crates.io → 200; PyPI → 200; npm → 200
-rigorix-client	artifact	crates.io → 200; npm → 200
 rigorix-gate	artifact	npm → 200
 rigorix-gate-wasm	artifact	crates.io → 200
 rigorix-server	artifact	crates.io → 200
@@ -62,10 +59,8 @@ rigorix-gate-wasm-host	proposed-crate	the other half of that split; crates.io, P
 rigorix-wasm	rejected	`.github/workflows/hardening.yml` records that the crate is `rigorix-gate-wasm`, *not* this — the name exists to be refused
 # identifiers: names that belong to no organization. Each is why the token is not a repository.
 rigorix-bot	identifier	the marker a bot writes into a comment body (`[rigorix-bot]`)
-rigorix-user	identifier	an authority string in the MCP auth tests
 rigorix-dev-envelope-hmac-key	identifier	an environment variable name for a development HMAC key
 rigorix-hook-*	identifier	a hook program name in a user's harness configuration, not a repository (`rigorix-hook-validate-path`, `-ci-guard`, `-fmt-check`, `-notify`)
-rigorix-authority-fact-projection	identifier	the value of a `const …_SPEC` in the audit domain
 rigorix-consequence-gating-protocol	identifier	the *Document identifier* row of `docs/spec/validation-protocol-v1.md`
 rigorix-consequence-gating-terminology	identifier	the *Document identifier* row of `docs/spec/terminology.md`
 rigorix-orchestrator	identifier	a systemd unit name in a deployment plan

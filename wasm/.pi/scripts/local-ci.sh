@@ -31,6 +31,7 @@ QUICK=false; RELEASE=false; STAGE=""; CRATE_FILTER=""; LIST_ONLY=false; SAVE_OUT
 SELF_TEST=false
 JSON_VERDICT=false; PROBE_EXIT=""; LOCK_FILE=""; JOBS=""
 SHOW_VERDICT=false; VERDICT_QUERY=""
+CHECK_DOCUMENT=false; MIGRATE_DOCUMENT=false; DOCUMENT_PATH=""
 # Declared here, not beside the summary that fills them: `emit_verdict` counts them, and an array that
 # is not yet declared is an unbound variable under `set -u` — an empty array is fine, a missing one is
 # not (bash 3.2).
@@ -84,6 +85,14 @@ tree_sha() {
     local sha=""
     sha="$(git rev-parse HEAD 2>/dev/null || true)"
     if [[ -n "$sha" ]]; then echo "$sha"; else echo "unknown"; fi
+}
+tree_object() {
+    # The *tree object* the commit names (b470bd94 → 2f0f…). #1695: the `tree` field of a verdict held a
+    # commit id, so #1698's check — `git rev-parse <tag>^{tree}` against the field — could never pass on a
+    # correct release. A field called `tree` now holds a tree, and the commit has its own key.
+    local t=""
+    t="$(git rev-parse 'HEAD^{tree}' 2>/dev/null || true)"
+    if [[ -n "$t" ]]; then echo "$t"; else echo "unknown"; fi
 }
 tree_dirty() {
     local n=""
@@ -173,17 +182,55 @@ gate_owns_the_suite() {  # reads SCHEDULED, so it is called after the schedule i
     return 1
 }
 
+# ── the rows a verdict judged, and the ones it did not (#1695) ───────────────────────────────────
+# `{"verdict":"failed","passed":125,"failed":1}` names no row: an auditor reading the document could not
+# say *which* of the 126 steps failed, and `not_judged: 1` could not be resolved to a subject at all.
+# Every step is now in the object with the four facts a reader needs — its name, its status, its
+# seconds, and the first line of its own output — and "not judged" is a status a row carries rather
+# than a count beside them.
+# `strip_ansi` is defined here rather than beside `first_failures` because `json_str` uses it and the
+# self-test exercises `emit_verdict` before that point in the file — a helper defined after its first
+# caller works in a run and fails in the test, which is the worse of the two orderings.
+strip_ansi() { printf '%s' "${1//$'\033'\[[0-9;]*m/}"; }
+
+json_str() {  # $1 raw → a quoted JSON string
+    local v
+    v="$(strip_ansi "$1")"
+    v="${v//\\/\\\\}"
+    v="${v//\"/\\\"}"
+    v="${v//$'\t'/\\t}"
+    v="${v//$'\r'/}"
+    v="${v//$'\n'/\\n}"
+    printf '"%s"' "$v"
+}
+
+verdict_steps_json() {  # → `{...},{...}` for every recorded row, one per stage, in the table's order
+    local key status name secs detail first out="" sep="" n=0
+    for key in "${STAGE_ORDER[@]}"; do
+        [[ -f "${RESULTS_DIR:-}/$key.tsv" ]] || continue
+        while IFS=$'\t' read -r status name secs detail first; do
+            [[ -n "${status:-}" ]] || continue
+            out+="${sep}{\"stage\":$(json_str "$key"),\"name\":$(json_str "$name"),\"status\":$(json_str "$status"),\"seconds\":${secs:-0},\"first_line\":$(json_str "${first:-$detail}")}"
+            sep=","
+            n=$((n + 1))
+        done < "$RESULTS_DIR/$key.tsv"
+    done
+    printf '%s' "$out"
+}
+
 # The tree this verdict is about. Printed on every run, and carried in the `--json` object, because
 # "which tree was that green measured on" must be answerable from the record and not from memory.
 emit_verdict() {
-    local verdict="$1" code="$2" sha dirty
+    local verdict="$1" code="$2" sha dirty tree steps
     sha="$(tree_sha)"
+    tree="$(tree_object)"
     dirty="$(tree_dirty)"
-    echo -e "  ${BLUE}ℹ${NC} tree ${sha}, ${dirty} uncommitted path(s) — this verdict describes that tree and no other"
+    echo -e "  ${BLUE}ℹ${NC} commit ${sha}, tree ${tree}, ${dirty} uncommitted path(s) — this verdict describes that tree and no other"
     if [[ "$JSON_VERDICT" == "true" ]]; then
         local doc
-        doc="$(printf '{"verdict":"%s","tree":"%s","dirty":%s,"passed":%s,"failed":%s,"not_judged":%s,"stage_seconds":%s,"wall_seconds":%s}' \
-            "$verdict" "$sha" "$dirty" "${PASSED:-0}" "${FAILED:-0}" "${#BUDGET_UNMEASURED[@]}" "${TABLE_TOTAL:-0}" "${DURATION:-0}")"
+        steps="$(verdict_steps_json)"
+        doc="$(printf '{"verdict":"%s","commit":"%s","tree":"%s","dirty":%s,"passed":%s,"failed":%s,"not_judged":%s,"stage_seconds":%s,"wall_seconds":%s,"steps":[%s]}' \
+            "$verdict" "$sha" "$tree" "$dirty" "${PASSED:-0}" "${FAILED:-0}" "${#BUDGET_UNMEASURED[@]}" "${TABLE_TOTAL:-0}" "${DURATION:-0}" "$steps")"
         printf '%s\n' "$doc"
         # The same object, to a file, before this process exits (#1679). Not a second serialization:
         # "the file and the terminal disagree" must not be possible, so the file is this string.
@@ -192,6 +239,111 @@ emit_verdict() {
     return "$code"
 }
 
+# ── a document an auditor can check (#1695) ──────────────────────────────────────────────────────
+# The two properties that make a stored verdict evidence rather than a screenshot: the commit it names
+# must resolve here, and its `tree` must be that commit's tree object — the check #1698 wrote, which
+# could never pass while the field held a commit. The third is that a row is a row: every step carries
+# a name, a status, its seconds and its first line, and "not judged" is one of the statuses rather than
+# a count with no subject. Exit 1 on a document that fails any of them, naming which.
+verdict_check() {  # $1 path
+    local path="$1" out rc
+    if [[ ! -f "$path" ]]; then
+        echo "local-ci: --verdict-check: no document at $path" >&2
+        return 2
+    fi
+    out="$(python3 - "$path" "$(tree_root)" <<'PYDOC'
+import json, subprocess, sys
+
+path, root = sys.argv[1], sys.argv[2]
+try:
+    doc = json.load(open(path))
+except Exception as exc:                                  # a document that is not JSON is not a document
+    print("the file does not parse as JSON: %s" % exc)
+    raise SystemExit(0)
+
+bad = []
+for key in ("verdict", "commit", "tree", "dirty", "passed", "failed", "not_judged", "steps"):
+    if key not in doc:
+        bad.append("no %r key" % key)
+if "steps" in doc:
+    steps = doc["steps"]
+    if not isinstance(steps, list):
+        bad.append("`steps` is not a list")
+    else:
+        for i, step in enumerate(steps):
+            if not isinstance(step, dict):
+                bad.append("step %d is not an object" % i)
+                continue
+            for key in ("name", "status", "seconds", "first_line"):
+                if key not in step:
+                    bad.append("step %d has no %r" % (i, key))
+            if step.get("status") not in ("PASS", "FAIL", "SKIP", "NOT_JUDGED"):
+                bad.append("step %d carries status %r, which the gate never writes" % (i, step.get("status")))
+        held = sum(1 for s in steps if isinstance(s, dict) and s.get("status") == "NOT_JUDGED")
+        if "not_judged" in doc and held != doc["not_judged"]:
+            bad.append("`not_judged` is %s and the steps carry %d NOT_JUDGED row(s)" % (doc["not_judged"], held))
+if "tree" in doc:
+    # Before #1695 the `tree` field held the commit. Checking the field that exists is the point: a
+    # document that carries a commit where a tree belongs is refused by name, not by a missing key.
+    commit = doc.get("commit") or doc.get("tree")
+    tree = doc["tree"]
+    real = subprocess.run(["git", "-C", root, "rev-parse", "%s^{tree}" % commit],
+                          capture_output=True, text=True)
+    if real.returncode != 0:
+        bad.append("commit %s does not resolve in %s" % (str(commit)[:12], root))
+    elif real.stdout.strip() != tree:
+        bad.append("`tree` is %s and %s's tree object is %s — a commit in the tree field, or a stale one"
+                   % (str(tree)[:12], str(commit)[:12], real.stdout.strip()[:12]))
+print("\n".join(bad) if bad else "OK")
+PYDOC
+)"
+    rc=0
+    if [[ "$out" == "OK" ]]; then
+        printf '✅ %s — %s\n' "$path" "$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print("%s, commit %s, tree %s, %d step(s), not_judged %s" % (d["verdict"], d["commit"][:8], d["tree"][:8], len(d["steps"]), d["not_judged"]))' "$path")"
+    else
+        rc=1
+        printf '❌ %s\n' "$path"
+        printf '%s\n' "$out" | sed 's/^/   /'
+    fi
+    return "$rc"
+}
+
+# A document written before #1695 carries a commit where `tree` belongs and no `steps`. Printing the
+# corrected object is the only honest repair: the stored file is the record of what that run wrote, so
+# it is not edited — a reader who wants the check to run on it pipes this to a file of their own, and
+# the migrated object says it was migrated rather than pretending it was measured this way.
+verdict_migrate() {  # $1 old path → prints the corrected object on stdout
+    local path="$1"
+    if [[ ! -f "$path" ]]; then
+        echo "local-ci: --verdict-migrate: no document at $path" >&2
+        return 2
+    fi
+    python3 - "$path" "$(tree_root)" <<'PYDOC'
+import json, subprocess, sys
+
+path, root = sys.argv[1], sys.argv[2]
+doc = json.load(open(path))
+commit = doc.get("commit") or doc.get("tree")          # before #1695 the field held the commit
+real = subprocess.run(["git", "-C", root, "rev-parse", "%s^{tree}" % commit], capture_output=True, text=True)
+if real.returncode != 0:
+    sys.stderr.write("local-ci: --verdict-migrate: %s does not resolve in %s\n" % (commit[:12], root))
+    raise SystemExit(2)
+tree = real.stdout.strip()
+doc["commit"] = commit
+doc["tree"] = tree
+doc.setdefault("steps", [])
+held = sum(1 for s in doc["steps"] if isinstance(s, dict) and s.get("status") == "NOT_JUDGED")
+if held != doc.get("not_judged"):
+    # The old object's count had no rows behind it. The rows are what a reader checks against, so the
+    # count is derived from them and the number the run wrote is kept under a name that says so.
+    doc["not_judged_before_migration"] = doc.get("not_judged")
+    doc["not_judged"] = held
+doc["migrated"] = ("#1695: this document predates `commit`/`tree`/`steps`; `commit` is what the old "
+                   "`tree` field held and `tree` is that commit's tree object. The run it describes "
+                   "recorded no steps.")
+print(json.dumps(doc, sort_keys=False))
+PYDOC
+}
 CRATES=("engine" "mcp" "cli" "actions" "server")
 REPORT_DIR="${REPORT_DIR:-.pi/output}"
 VALID_STAGES=" lint build packaged test security guards coverage docs integration "
@@ -216,6 +368,9 @@ usage() {
     echo "  --json: also print the verdict object, which carries the tree it was taken on." >&2
     echo "          The object is also written to .pi/.local-ci-runs/<utc>-<head>.json (#1679)." >&2
     echo "  --verdict[=<head>]  re-read a stored verdict instead of running (exit 3 if none stored)" >&2
+    echo "  --verdict-check <path>   check a stored document: commit resolves, tree is that commit's" >&2
+    echo "                           tree object, every row carries name/status/seconds/first_line (#1695)" >&2
+    echo "  --verdict-migrate <path> print the corrected object for a document written before #1695" >&2
 }
 
 while [[ $# -gt 0 ]]; do
@@ -246,6 +401,12 @@ while [[ $# -gt 0 ]]; do
         --json) JSON_VERDICT=true; shift ;;
         --verdict) SHOW_VERDICT=true; shift ;;
         --verdict=*) SHOW_VERDICT=true; VERDICT_QUERY="${1#*=}"; shift ;;
+        --verdict-check)
+            [[ $# -ge 2 ]] || { echo "local-ci: --verdict-check requires a path" >&2; usage; exit 2; }
+            CHECK_DOCUMENT=true; DOCUMENT_PATH="$2"; shift 2 ;;
+        --verdict-migrate)
+            [[ $# -ge 2 ]] || { echo "local-ci: --verdict-migrate requires a path" >&2; usage; exit 2; }
+            MIGRATE_DOCUMENT=true; DOCUMENT_PATH="$2"; shift 2 ;;
         --probe-exit=*) PROBE_EXIT="${1#*=}"; shift ;;
         --probe-exit)
             [[ $# -ge 2 ]] || { echo "local-ci: --probe-exit requires a value" >&2; usage; exit 2; }
@@ -267,6 +428,16 @@ fi
 # A re-read is not a run: it takes no lock, builds nothing, and cannot write a verdict of its own.
 if [[ "$SHOW_VERDICT" == "true" ]]; then
     verdict_for "$VERDICT_QUERY"
+    exit $?
+fi
+
+if [[ "$CHECK_DOCUMENT" == "true" ]]; then
+    verdict_check "$DOCUMENT_PATH"
+    exit $?
+fi
+
+if [[ "$MIGRATE_DOCUMENT" == "true" ]]; then
+    verdict_migrate "$DOCUMENT_PATH"
     exit $?
 fi
 
@@ -722,6 +893,12 @@ if [[ "$SELF_TEST" == "true" ]]; then
     SCHEDULED=()
     check "an empty schedule claims nothing" "$(gate_owns_the_suite && echo yes || echo no)" "no"
 
+    # ── the run has a subject ──
+    # A patch that deletes this declaration leaves the whole file parseable and the self-test green,
+    # and the run dies at the banner with `CRATES[*]: unbound variable` (#1695, measured). The list is
+    # five crates because the gate's own table has five; a wrong count is a crate nobody gates.
+    check "the crate list is declared, with the five the gate builds" "${#CRATES[@]}" "5"
+
     # ── a verdict carries its tree (2026-11-24) ──
     # A green whose subject moved is not a result: a `cargo update` mid-run changed Cargo.lock under a
     # gate, and its numbers described neither the old tree nor the new one. The verdict names the
@@ -796,6 +973,45 @@ if [[ "$SELF_TEST" == "true" ]]; then
         "$(printf '%s\n' "$rerun" | grep -cF "$written" | awk '{print ($1 >= 1) ? "found" : "missing"}')" "found"
     check "AC2: a short head matches the file a full head wrote" \
         "$(verdict_for "$head12" >/dev/null 2>&1; echo $?)" "0"
+
+    # ── a document an auditor can read (#1695) ──
+    # The object above says how many steps passed; a reader could not say *which* one failed, and
+    # `not_judged: 1` resolved to no subject. Two rows are built here — one accepted, one the verdict
+    # declines to decide — and the document must carry both, with the four facts each.
+    mkdir -p "$tmp/rows"
+    printf 'PASS\ta step that passed\t2\tthe first line of its own output\n' > "$tmp/rows/lint.tsv"
+    printf 'NOT_JUDGED\tbudget lint\t0\t2m13s > 1m48s - the host moved\t2m13s > 1m48s - the host moved\n' >> "$tmp/rows/lint.tsv"
+    _saved_results="${RESULTS_DIR:-}"
+    RESULTS_DIR="$tmp/rows"
+    BUDGET_UNMEASURED=("lint: 2m13s > 1m48s - the host moved")
+    JSON_VERDICT=true emit_verdict passed 0 >"$tmp/rows/emit.out" 2>/dev/null || true
+    RESULTS_DIR="$_saved_results"
+    BUDGET_UNMEASURED=()
+    doc="$(tail -1 "$tmp/rows/emit.out")"
+    check "AC5: the document carries the commit it measured" \
+        "$(printf '%s' "$doc" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("commit",""))')" "$(tree_sha)"
+    check "AC5: and the tree object, not the commit, in the field called tree" \
+        "$(printf '%s' "$doc" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("tree",""))')" "$(tree_object)"
+    check "AC6: every row carries name, status, seconds and its own first line" \
+        "$(printf '%s' "$doc" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(len(d["steps"]) if all(set(("name","status","seconds","first_line"))<=set(x) for x in d["steps"]) else 0)')" "2"
+    check "AC6: a row's first line is the step's output, not its name" \
+        "$(printf '%s' "$doc" | python3 -c 'import json,sys;d=json.load(sys.stdin);print([x["first_line"] for x in d["steps"] if x["status"]=="PASS"][0])')" "the first line of its own output"
+    check "AC7: not-judged is a row's own status, counted once" \
+        "$(printf '%s' "$doc" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(sum(1 for x in d["steps"] if x["status"]=="NOT_JUDGED"), d["not_judged"])')" "1 1"
+    check "AC7: and it is not counted as a failure" \
+        "$(printf '%s' "$doc" | python3 -c 'import json,sys;print(json.load(sys.stdin)["failed"])')" "0"
+    printf '%s' "$doc" > "$tmp/rows/doc.json"
+    check "the checker accepts a document this run wrote" \
+        "$(verdict_check "$tmp/rows/doc.json" >/dev/null 2>&1; echo $?)" "0"
+    # The mutation, written before it is run: put the commit back in the `tree` field. The checker
+    # must refuse it *and* name the tree the commit actually has — a refusal that says "wrong" without
+    # saying which is the guard #1703 is about, one file over.
+    python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));d["tree"]=d["commit"];json.dump(d,open(sys.argv[2],"w"))' \
+        "$tmp/rows/doc.json" "$tmp/rows/mutated.json"
+    check "the mutation: a commit in the tree field is refused" \
+        "$(verdict_check "$tmp/rows/mutated.json" >/dev/null 2>&1; echo $?)" "1"
+    check "the mutation is refused by naming the tree it should carry" \
+        "$(verdict_check "$tmp/rows/mutated.json" 2>&1 | grep -c "$(tree_object | cut -c1-12)")" "1"
     # And "nothing stored" must be its own answer, or a missing verdict would read like a verdict.
     out="$(verdict_for "0000000000" 2>&1)" && code=0 || code=$?
     check "AC2: an unseen head is exit 3, not an empty success" "$code" "3"
@@ -958,26 +1174,23 @@ stage_end() {
     ! stage_has_failures "$RESULTS_DIR" "$CUR_STAGE"
 }
 
-record() {  # $1 status, $2 label, $3 seconds, $4 detail
-    printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:-}" >> "$RESULTS_DIR/$CUR_STAGE.tsv"
+record() {  # $1 status, $2 label, $3 seconds, $4 detail, $5 first line of the step's own output
+    printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:-}" "${5:-}" >> "$RESULTS_DIR/$CUR_STAGE.tsv"
 }
-pass() { echo -e "  ${GREEN}✅ PASS${NC} $1"; record PASS "$1" "${STEP_SECONDS:-0}" ""; }
+pass() { echo -e "  ${GREEN}✅ PASS${NC} $1"; record PASS "$1" "${STEP_SECONDS:-0}" "" "${STEP_FIRST_LINE:-$1}"; }
 fail() {
     echo -e "  ${RED}❌ FAIL${NC} $1"
     [[ -n "${2:-}" ]] && echo "      $2"
-    record FAIL "$1" "${STEP_SECONDS:-0}" "${2:-}"
+    record FAIL "$1" "${STEP_SECONDS:-0}" "${2:-}" "${STEP_FIRST_LINE:-$1}"
 }
-skip() { echo -e "  ${YELLOW}⏭  SKIP${NC} $1"; record SKIP "$1" 0 ""; }
+skip() { echo -e "  ${YELLOW}⏭  SKIP${NC} $1"; record SKIP "$1" 0 "" "$1"; }
+not_judged() {  # $1 label, $2 why it was not judged — a row the verdict declines to decide
+    echo -e "  ${YELLOW}⚠  NOT JUDGED${NC} $1"
+    record NOT_JUDGED "$1" 0 "${2:-}" "${2:-$1}"
+}
 info() { echo -e "  ${BLUE}ℹ️  ${NC} $1"; }
 header() { echo -e "\n${CYAN}══════════════════════════════════════════════════════════\n  $1\n${CYAN}══════════════════════════════════════════════════════════${NC}"; }
 subheader() { echo -e "\n${BLUE}--- $1 ---${NC}"; }
-
-# A failed step's one-line summary has to name what failed. `tail -5` of a
-# guard's output ends in the last guard that passed — the summary then reads
-# "❌ guards: gating set … ✅ ADR references: every one of 14 …", which names the
-# wrong thing. Prefer the lines that carry a ❌; fall back to the tail only when
-# the output has none (#1546).
-strip_ansi() { printf '%s' "${1//$'\033'\[[0-9;]*m/}"; }
 
 first_failures() {
     local bad
@@ -994,8 +1207,13 @@ first_failures() {
 run_step() {
     local label="$1"; shift
     local log="$RESULTS_DIR/$CUR_STAGE.steps.log"
-    local t0 t_elapsed pid rc last shown=0
+    local t0 t_elapsed pid rc last shown=0 log_from
     echo "  🔍 $label"
+    # The step's own first line (#1695): the transcript is one file for the whole stage, so the offset
+    # is taken before the child starts and the first line after it is *this* step's first line. An
+    # accepted row still needs a subject an auditor can read; a name without its first line says what
+    # was asked and not what answered.
+    log_from=$(( $(wc -l < "$log" 2>/dev/null || echo 0) + 1 ))
     t0=$SECONDS
     "$@" >> "$log" 2>&1 &
     pid=$!
@@ -1016,6 +1234,8 @@ run_step() {
     rc=0
     wait "$pid" || rc=$?
     STEP_SECONDS=$((SECONDS - t0))
+    STEP_FIRST_LINE="$(sed -n "${log_from}p" "$log" 2>/dev/null | tr -d '\r' | head -c 200)"
+    [[ -n "$STEP_FIRST_LINE" ]] || STEP_FIRST_LINE="$label"
     if [[ "$rc" -eq 0 ]]; then
         pass "$label ($(fmt_dur "$STEP_SECONDS"))"
     else
@@ -1446,7 +1666,7 @@ for key in "${STAGE_ORDER[@]}"; do
     f="$(grep -c '^FAIL' "$RESULTS_DIR/$key.tsv" 2>/dev/null || true)"
     s="$(grep -c '^SKIP' "$RESULTS_DIR/$key.tsv" 2>/dev/null || true)"
     PASSED=$((PASSED + ${p:-0})); FAILED=$((FAILED + ${f:-0})); SKIPPED=$((SKIPPED + ${s:-0}))
-    while IFS=$'\t' read -r status label _secs detail; do
+    while IFS=$'\t' read -r status label _secs detail _first; do
         [[ "$status" == "FAIL" ]] && FAILURES+=("$label${detail:+ — $detail}")
     done < <(grep '^FAIL' "$RESULTS_DIR/$key.tsv" 2>/dev/null || true)
 done
@@ -1630,6 +1850,17 @@ if [[ "${#BUDGET_WARNED[@]}" -gt 0 ]]; then
     echo "  The band is the per-stage run-to-run spread this project measured (0.4-1.3 min, recorded in"
     echo "  .github/ci-budgets.tsv): failing inside it reports the measurement, not the code (#1612)."
 fi
+
+# The rows this verdict declines to decide are steps too (#1695): `not_judged: 1` in the object was a
+# count with no subject. They are recorded on the stage they belong to, so the document can be read row
+# by row, and they are `NOT_JUDGED` rather than `FAIL` because the verdict did not fail them.
+for _u in "${BUDGET_UNMEASURED[@]+"${BUDGET_UNMEASURED[@]}"}"; do
+    _ukey="${_u%%:*}"
+    if [[ -f "$RESULTS_DIR/$_ukey.tsv" ]] && ! grep -q $'^NOT_JUDGED\tbudget' "$RESULTS_DIR/$_ukey.tsv" 2>/dev/null; then
+        CUR_STAGE="$_ukey"
+        not_judged "budget $_ukey" "$_u"
+    fi
+done
 
 if [[ "${#BUDGET_UNMEASURED[@]}" -gt 0 ]]; then
     echo -e "${YELLOW}row(s) over their ceiling but NOT judged — the machine was the variable ($BUDGET_FILE):${NC}"
