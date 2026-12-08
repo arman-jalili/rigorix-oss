@@ -179,10 +179,15 @@ async fn test_run_reports_degraded_evidence_instead_of_inferring_success() {
         .await
         .expect("the run itself succeeds; only its evidence is degraded");
 
+    // #1688: this fixture's executor is `MockExecutionService`, which returns an `ExecutionResult`
+    // with no node results, so the run declared one step and recorded none. Until #1688 that case
+    // was `Completed` — this line asserted the defect while testing something else, which is how it
+    // survived. The status is now its own outcome; what this test is about (the evidence state is on
+    // the output, not in a log line) is unchanged and asserted below.
     assert_eq!(
         output.record.status,
-        crate::orchestrator::domain::record::ExecutionStatus::Completed,
-        "the run completed"
+        crate::orchestrator::domain::record::ExecutionStatus::NothingRan,
+        "the mock dispatches nothing, and a run that ran nothing is not Completed"
     );
     assert_eq!(
         output.evidence,

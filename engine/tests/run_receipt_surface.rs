@@ -126,7 +126,7 @@ fn receipt_for(tree: &str, execution_id: uuid::Uuid) -> Receipt {
         },
         vec![ReceiptStep {
             id: "read".to_string(),
-            tool: "file-read".to_string(),
+            tool: "file_read".to_string(),
             parameters: serde_json::json!({ "path": "README.md" }),
             depends_on: Vec::new(),
             declared_effects: DeclaredEffect {

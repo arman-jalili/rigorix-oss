@@ -184,6 +184,8 @@ pub enum ExecutionStatus {
     /// Execution paused awaiting human approval on one or more steps.
     /// Resumable via `approve_execution`.
     PendingApproval,
+    /// The receipt declared steps and the run recorded no task result for any of them (#1688).
+    NothingRan,
 }
 
 /// Status of a single DAG task.
@@ -369,13 +371,24 @@ impl TaskStatus {
 impl ExecutionStatus {
     /// Return true if this status represents a terminal state.
     pub fn is_terminal(&self) -> bool {
+        // #1688: `NothingRan` is terminal — the run is over and nothing will resume it — and it is
+        // listed here rather than left to a wildcard so a new outcome has to answer the question.
         matches!(
             self,
             ExecutionStatus::Completed
                 | ExecutionStatus::PartialFailure
                 | ExecutionStatus::Failed
                 | ExecutionStatus::Cancelled
+                | ExecutionStatus::NothingRan
         )
+    }
+
+    /// Return true if this status reports work that was declared and did not run (#1688).
+    ///
+    /// Its own question, because "not completed" covers three different facts — failed, cancelled and
+    /// never ran — and a host that treats them as one has to guess which it is looking at.
+    pub fn is_nothing_ran(&self) -> bool {
+        matches!(self, ExecutionStatus::NothingRan)
     }
 
     /// Return true if this status represents an error condition.

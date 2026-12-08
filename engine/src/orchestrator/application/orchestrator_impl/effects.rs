@@ -239,6 +239,105 @@ impl EffectRecorder {
     }
 }
 
+/// A declared effect that the tree the receipt named does not show (#1687).
+///
+/// The declaration says "after this step, this path holds this digest". Whether that is true is a fact
+/// about the **named tree**, and it is not the same fact as "the recorder saw a change": a step can
+/// write a file that was already there with the content it declared (no delta, still satisfied), and a
+/// step can report success and write nothing at all (a delta of zero, not satisfied). The delta answers
+/// "what changed"; this answers "what the declaration promised".
+#[derive(Debug, Clone)]
+pub(super) struct DeclaredGap {
+    /// The declared path.
+    pub path: String,
+    /// The declared digest, when the receipt gave one.
+    pub declared_digest: Option<String>,
+    /// The digest in the named tree, when the path is there at all.
+    pub observed_digest: Option<String>,
+    /// Where the path was found instead — the process's own base, when it is not the tree.
+    ///
+    /// The engine reports it and does not follow it: the write landed there because `write_base()` is
+    /// the process CWD, which is ADR-027's question (parked), not this record's.
+    pub elsewhere: Option<std::path::PathBuf>,
+}
+
+impl DeclaredGap {
+    /// The sentence a caller can act on: the tree that was looked in, the path, and where it is.
+    pub(super) fn sentence(&self, tree: &Path) -> String {
+        let head = format!(
+            "declared effect '{}' was not observed in the tree this receipt named ({})",
+            self.path,
+            tree.display()
+        );
+        match (&self.observed_digest, &self.elsewhere) {
+            (Some(observed), _) => format!(
+                "{head}: {} is there with digest {observed}, not the declared {}",
+                self.path,
+                self.declared_digest.as_deref().unwrap_or("(none)")
+            ),
+            (None, Some(path)) => format!("{head}; it is at {}, outside that tree", path.display()),
+            (None, None) => format!("{head}; it is not in that tree"),
+        }
+    }
+}
+
+/// Which declared effects the named tree does not satisfy.
+///
+/// A declared path that is absolute and outside `root` can never be observed in the tree, so it is
+/// always a gap: the receipt names one tree and the declaration names a file in another.
+pub(super) fn declared_gaps(
+    root: &Path,
+    declared: &crate::receipt::DeclaredEffect,
+) -> Vec<DeclaredGap> {
+    let cwd = std::env::current_dir().ok();
+    let mut gaps = Vec::new();
+    for (index, path) in declared.paths.iter().enumerate() {
+        let declared_digest = declared
+            .content_digests
+            .get(index)
+            .filter(|d| !d.is_empty())
+            .cloned();
+        let as_path = Path::new(path);
+        let relative_to_tree = if as_path.is_absolute() {
+            as_path.strip_prefix(root).ok().map(|p| p.to_path_buf())
+        } else {
+            Some(as_path.to_path_buf())
+        };
+        let observed = relative_to_tree.as_deref().and_then(|relative| {
+            let relative = relative.to_string_lossy().to_string();
+            read_without_following_links(root, &relative)
+                .ok()
+                .map(|bytes| crate::receipt::sha256_hex(&bytes))
+        });
+        let satisfied = match (&observed, &declared_digest) {
+            (Some(observed), Some(declared)) => observed == declared,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if satisfied {
+            continue;
+        }
+        let elsewhere = cwd.as_ref().and_then(|cwd| {
+            if cwd == root {
+                return None;
+            }
+            let candidate = if as_path.is_absolute() {
+                as_path.to_path_buf()
+            } else {
+                cwd.join(as_path)
+            };
+            (candidate != root.join(as_path) && candidate.exists()).then_some(candidate)
+        });
+        gaps.push(DeclaredGap {
+            path: path.clone(),
+            declared_digest,
+            observed_digest: observed,
+            elsewhere,
+        });
+    }
+    gaps
+}
+
 /// Read `relative` under `root`, refusing a symlinked component.
 ///
 /// The write path uses `fs_at`'s handle-relative walk; this is the read that answers "what is in the

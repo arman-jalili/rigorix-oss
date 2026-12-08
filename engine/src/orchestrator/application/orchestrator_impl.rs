@@ -308,6 +308,34 @@ impl OrchestratorServiceImpl {
                 )
             };
 
+            // ── The claim is about the tree the receipt named (#1687) ──
+            // The delta above answers "what changed"; this answers "what the declaration promised",
+            // and they are different facts in both directions: a step that writes a file back to the
+            // content it already had changes nothing and still met its declaration, and a step that
+            // reports success while the declared path is absent from the named tree met nothing —
+            // #1676's sentence, where a met expectation stood beside an empty observed set and the
+            // file was in the process's own directory.
+            let gaps = effects::declared_gaps(
+                std::path::Path::new(&input.repo_root),
+                &step.declared_effects,
+            );
+            let (met, detail) = if gaps.is_empty() {
+                (met, detail)
+            } else {
+                let sentence = gaps
+                    .iter()
+                    .map(|gap| gap.sentence(std::path::Path::new(&input.repo_root)))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                (
+                    false,
+                    Some(match detail {
+                        Some(reason) => format!("{reason}; {sentence}"),
+                        None => sentence,
+                    }),
+                )
+            };
+
             builder.observe_step(crate::receipt::ObservedStep {
                 step_id: step.id.clone(),
                 observed_effects,
@@ -573,6 +601,7 @@ impl OrchestratorServiceImpl {
         author: Option<String>,
         identity: Option<crate::identity::domain::IdentityRef>,
         references: EnvelopeReferences,
+        observed_paths: &[String],
     ) -> EvidenceStatus {
         let Some(ref audit) = self.audit_service else {
             return EvidenceStatus::NotRequested;
@@ -614,7 +643,11 @@ impl OrchestratorServiceImpl {
                 git_branch: record.context.git_branch.clone(),
                 model_version: record.planning.model_version.clone(),
                 planning_prompt_content: self.planning_prompt_content(&record.planning),
-                file_paths: Self::extract_file_paths(&record.task_results),
+                // What the run observed it changed, never what a step said about itself (#1680,
+                // #1686). This field used to be a regex over `task_results[].output`, so a `.txt`
+                // write was attested as nothing and `notes.cpp` was recorded as `notes.c`; a run with
+                // no observer now reports no paths, which is the fact rather than a guess.
+                file_paths: observed_paths.to_vec(),
                 metadata: self.isolation_metadata(),
                 scoring_results: self.collect_scoring_results(record.execution_id).await,
                 receipt_digest: references.receipt_digest,
@@ -989,19 +1022,10 @@ impl OrchestratorService for OrchestratorServiceImpl {
         }
 
         // 6. Determine final status
-        let final_status = if task_results.is_empty() {
-            ExecutionStatus::Completed
-        } else {
-            let f = task_results.iter().any(|t| t.status == TaskStatus::Failure);
-            let s = task_results.iter().any(|t| t.status == TaskStatus::Success);
-            if f && s {
-                ExecutionStatus::PartialFailure
-            } else if f {
-                ExecutionStatus::Failed
-            } else {
-                ExecutionStatus::Completed
-            }
-        };
+        // #1688: the same rule as the receipt path. A plan that produced nodes and no result is not a
+        // completed run.
+        let final_status =
+            Self::terminal_status(graph_for_quality.nodes().count(), &task_results, false);
 
         // 7. Save final state (legacy single-flow path — no parallel
         // execution-state map in scope, so None for exec_node_states)
@@ -1143,6 +1167,10 @@ impl OrchestratorService for OrchestratorServiceImpl {
                 input.author.clone(),
                 input.identity.as_ref().map(IdentityRef::from_claim),
                 EnvelopeReferences::none(),
+                // No effect recorder on this path: the envelope carries no file list rather than a
+                // list inferred from prose. Giving this route an observer is a separate change, and
+                // until it has one, "nothing was observed" is the only true sentence available.
+                &[],
             )
             .await;
 
@@ -1585,21 +1613,17 @@ impl OrchestratorService for OrchestratorServiceImpl {
 
         // 4. Determine final status — approval-paused executions are NOT
         // terminal: they are resumable via `approve_execution`.
-        let final_status = if approval_pending {
-            ExecutionStatus::PendingApproval
-        } else if task_results.is_empty() {
-            ExecutionStatus::Completed
-        } else {
-            let f = task_results.iter().any(|t| t.status == TaskStatus::Failure);
-            let s = task_results.iter().any(|t| t.status == TaskStatus::Success);
-            if f && s {
-                ExecutionStatus::PartialFailure
-            } else if f {
-                ExecutionStatus::Failed
-            } else {
-                ExecutionStatus::Completed
-            }
-        };
+        // #1688: one rule, in `helpers::terminal_status`, deciding both the empty case and the rest.
+        // A run that declared steps and recorded no result did not complete, and it says so.
+        let final_status =
+            Self::terminal_status(input.steps.len(), &task_results, approval_pending);
+        if final_status == ExecutionStatus::NothingRan {
+            tracing::warn!(
+                %execution_id,
+                declared = input.steps.len(),
+                "no step produced a task result; the run is not Completed"
+            );
+        }
 
         // 5. Save final state — for an approval pause, persist the graph +
         // node states + approved set so a DIFFERENT process can resume the
@@ -1760,6 +1784,10 @@ impl OrchestratorService for OrchestratorServiceImpl {
             (Some(recorder), Some(verified)) => Some(recorder.finish(verified.receipt())),
             _ => None,
         };
+        let observed_paths: Vec<String> = observations
+            .as_ref()
+            .map(|o| o.run.iter().map(|e| e.path.clone()).collect())
+            .unwrap_or_default();
         let seal = self.seal_attestation(
             &input,
             verified_receipt.as_ref(),
@@ -1779,6 +1807,9 @@ impl OrchestratorService for OrchestratorServiceImpl {
                     receipt_digest: receipt_digest.clone(),
                     attestation_digest: seal.digest().map(str::to_string),
                 },
+                // The same set the attestation was sealed from: one observation, two records, so an
+                // envelope and the attestation beside it cannot disagree about what the run wrote.
+                &observed_paths,
             )
             .await;
 

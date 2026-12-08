@@ -152,6 +152,69 @@ impl OrchestratorServiceImpl {
         state_dto::SaveStateInput { state }
     }
 
+    /// The terminal status of a run, from what it recorded (#1688).
+    ///
+    /// The empty case is decided first and it is decided as its own outcome: a run that declared steps
+    /// and recorded no task result for any of them has **not** completed. Before #1688 that case was
+    /// `Completed`, and it is the case that produced 37 settlements reading `Completed` beside an
+    /// attestation whose every step said `no result for step '<id>'` — green by absence, on the one
+    /// field a host publishes.
+    ///
+    /// `declared_steps == 0` stays `Completed`: a run that declared nothing has nothing to have failed
+    /// to run, and saying otherwise would make every empty plan a false alarm.
+    pub(super) fn terminal_status(
+        declared_steps: usize,
+        task_results: &[TaskResult],
+        approval_pending: bool,
+    ) -> ExecutionStatus {
+        if approval_pending {
+            // Not terminal: resumable, and the pause is why nothing ran yet.
+            return ExecutionStatus::PendingApproval;
+        }
+        if declared_steps > 0 && task_results.is_empty() {
+            return ExecutionStatus::NothingRan;
+        }
+        let failed = task_results.iter().any(|t| t.status == TaskStatus::Failure);
+        let succeeded = task_results.iter().any(|t| t.status == TaskStatus::Success);
+        match (failed, succeeded) {
+            (true, true) => ExecutionStatus::PartialFailure,
+            (true, false) => ExecutionStatus::Failed,
+            (false, _) => ExecutionStatus::Completed,
+        }
+    }
+
+    /// The status a resumed run reports, from the node states the session holds (#1688).
+    ///
+    /// The resume path had the same empty case as the fresh one: no failed node meant `Completed`,
+    /// even when no node had reached a terminal state at all — an approval granted for a step that
+    /// then never dispatched. A run with no terminal node has not completed, and this is the second
+    /// of the two places that rule lives.
+    pub(super) fn resumed_status(
+        node_states: &std::collections::HashMap<
+            Uuid,
+            crate::execution_engine::domain::NodeExecutionState,
+        >,
+    ) -> ExecutionStatus {
+        use crate::execution_engine::domain::NodeStatus;
+        let terminal: Vec<NodeStatus> = node_states
+            .values()
+            .map(|state| state.status)
+            .filter(|status| {
+                matches!(
+                    status,
+                    NodeStatus::Completed | NodeStatus::Failed | NodeStatus::Skipped
+                )
+            })
+            .collect();
+        if terminal.is_empty() {
+            return ExecutionStatus::NothingRan;
+        }
+        if terminal.contains(&NodeStatus::Failed) {
+            return ExecutionStatus::PartialFailure;
+        }
+        ExecutionStatus::Completed
+    }
+
     pub(super) fn make_final_state(
         execution_id: Uuid,
         status: ExecutionStatus,
@@ -167,6 +230,12 @@ impl OrchestratorServiceImpl {
             ExecutionStatus::Completed => SpStatus::Completed,
             ExecutionStatus::PartialFailure | ExecutionStatus::Failed => SpStatus::Failed,
             ExecutionStatus::Cancelled => SpStatus::Cancelled,
+            // A run that recorded no result for any declared step is not a completed run (#1688).
+            // The persisted vocabulary has no word for "nothing ran", and adding one to the state
+            // file would be a second schema change on the resumption surface; `Failed` is the
+            // terminal state a resumer must not read as success, and the record's own status (and
+            // the attestation's step detail) carry the distinction.
+            ExecutionStatus::NothingRan => SpStatus::Failed,
             // Not terminal — persisted as Pending so approve/resume continues it.
             ExecutionStatus::PendingApproval => SpStatus::Pending,
         };
@@ -316,32 +385,6 @@ impl OrchestratorServiceImpl {
             return None;
         }
         Some(intent.to_string())
-    }
-
-    /// Extract file paths from task result outputs.
-    /// Uses simple heuristics to find file path patterns in node output text.
-    pub(super) fn extract_file_paths(task_results: &[TaskResult]) -> Vec<String> {
-        let mut paths: Vec<String> = Vec::new();
-        let path_re = regex::Regex::new(
-            r#"(?:^|\s)((?:\.[/\\])?[a-zA-Z0-9_\-./\\]+\.(?:rs|ts|js|py|go|rb|java|kt|swift|c|cpp|h|hpp|toml|json|yaml|yml|md|css|scss|html|svelte|vue))(?::\d+(?::\d+)?)?"#
-        ).ok();
-        for task in task_results {
-            if let Some(ref output) = task.output
-                && let Some(ref re) = path_re
-            {
-                for cap in re.captures_iter(output) {
-                    let path = cap.get(1).map(|m| m.as_str().to_string());
-                    if let Some(p) = path {
-                        // Remove trailing line/column numbers
-                        let clean = p.split(':').next().unwrap_or(&p).to_string();
-                        if !paths.contains(&clean) {
-                            paths.push(clean);
-                        }
-                    }
-                }
-            }
-        }
-        paths
     }
 
     /// GAP-M-13: deterministic capture of the resolved planning inputs for

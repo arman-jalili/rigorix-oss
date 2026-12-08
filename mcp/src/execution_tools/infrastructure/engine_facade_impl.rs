@@ -411,6 +411,12 @@ impl EngineFacade for EngineFacadeImpl {
             rigorix_engine::orchestrator::domain::record::ExecutionStatus::Cancelled => {
                 ExecutionStatus::Failed
             }
+            // A run whose declared steps produced no result has not completed (#1688). The host's
+            // vocabulary has no third terminal answer, and "failed" is the direction a host must
+            // read it in: a settlement is not published for work that never ran.
+            rigorix_engine::orchestrator::domain::record::ExecutionStatus::NothingRan => {
+                ExecutionStatus::Failed
+            }
             rigorix_engine::orchestrator::domain::record::ExecutionStatus::PendingApproval => {
                 ExecutionStatus::PendingApproval
             }
@@ -660,6 +666,12 @@ impl EngineFacade for EngineFacadeImpl {
                 ExecutionStatus::Failed
             }
             rigorix_engine::orchestrator::domain::record::ExecutionStatus::Cancelled => {
+                ExecutionStatus::Failed
+            }
+            // A run whose declared steps produced no result has not completed (#1688). The host's
+            // vocabulary has no third terminal answer, and "failed" is the direction a host must
+            // read it in: a settlement is not published for work that never ran.
+            rigorix_engine::orchestrator::domain::record::ExecutionStatus::NothingRan => {
                 ExecutionStatus::Failed
             }
             rigorix_engine::orchestrator::domain::record::ExecutionStatus::PendingApproval => {
