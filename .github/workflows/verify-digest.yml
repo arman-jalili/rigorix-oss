@@ -1,0 +1,62 @@
+# verify-digest.yml — the release's weakest row, answered where the release builds (#1702)
+#
+# `v1.17.0`'s artifact is `7eac2eaf…` (1,908,177 B) as built by the release run on `ubuntu-latest`.
+# That number is recorded in `CHANGELOG.md`, `docs/runbook.md` and `docs/releases/1.17.0.md`, and every
+# one of those recordings was taken on a macOS host, because `record-digest.sh` builds only where the
+# release builds and refuses anywhere else. So the recorded number has never been re-derived on the
+# platform it claims to describe.
+#
+# This job is that derivation. `--verify` builds the artifact with the same `wasi/ci/build.sh` the
+# release uses and compares it with the recorded number — it is the instrument, not a download, and it
+# installs the target the artifact is built for.
+#
+# Two trees are built, because they are not the same tree and the row is about the tag's:
+#
+#   * this branch carries the verifier and the recorded number, and building it says the number is
+#     reproducible from *a* tree that records it;
+#   * `v1.17.0` is the tag, and it predates the verifier — so the tool is this branch's and the source
+#     is the tag's, which is the only arrangement under which "the tag builds this" is measured.
+#
+# The trigger is `push` on the branch, not `workflow_dispatch`: GitHub only lists and dispatches a
+# workflow whose file and trigger exist on the default branch, so a dispatchable workflow that lives
+# only on a feature branch is unreachable (`gh workflow run` answers "could not find any workflow with
+# that name"). A push runs the file from the branch that carries it.
+name: verify-digest
+on:
+  push:
+    branches: [oss/verify-digest]
+  # For later, once this file is on `main`: the same measurement, on demand.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: 🧾 Re-derive the recorded digest on the release's platform
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # the tag is checked out below, and a shallow clone has no tags
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+
+      - name: 🧱 Install the target the artifact is built for
+        run: rustup target add wasm32-wasip1
+
+      - name: 🧾 The tree this branch carries
+        run: bash wasi/ci/record-digest.sh --verify 1.17.0 --platform ubuntu-latest
+
+      - name: 🏷 The tree the tag carries
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/tagged" v1.17.0
+          # v1.17.0 predates this verifier (#1704). The tool is this branch's; the source is the tag's:
+          # copying the two scripts into that checkout is what makes `build.sh` resolve its ROOT to the
+          # tagged tree, which is the only tree whose digest the release published.
+          cp wasi/ci/record-digest.sh wasi/ci/build.sh "$RUNNER_TEMP/tagged/wasi/ci/"
+          bash "$RUNNER_TEMP/tagged/wasi/ci/record-digest.sh" --verify 1.17.0 --platform ubuntu-latest
