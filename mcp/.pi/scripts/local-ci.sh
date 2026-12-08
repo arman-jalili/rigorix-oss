@@ -32,6 +32,7 @@ SELF_TEST=false
 JSON_VERDICT=false; PROBE_EXIT=""; LOCK_FILE=""; JOBS=""
 SHOW_VERDICT=false; VERDICT_QUERY=""
 CHECK_DOCUMENT=false; MIGRATE_DOCUMENT=false; DOCUMENT_PATH=""
+MIGRATE_PRINT=false; MIGRATE_FORCE=false
 # Declared here, not beside the summary that fills them: `emit_verdict` counts them, and an array that
 # is not yet declared is an unbound variable under `set -u` — an empty array is fine, a missing one is
 # not (bash 3.2).
@@ -308,17 +309,28 @@ PYDOC
     return "$rc"
 }
 
-# A document written before #1695 carries a commit where `tree` belongs and no `steps`. Printing the
-# corrected object is the only honest repair: the stored file is the record of what that run wrote, so
-# it is not edited — a reader who wants the check to run on it pipes this to a file of their own, and
-# the migrated object says it was migrated rather than pretending it was measured this way.
-verdict_migrate() {  # $1 old path → prints the corrected object on stdout
-    local path="$1"
+# A document written before #1695 carries a commit where `tree` belongs and no `steps`. The migration
+# **writes** the corrected document (#1705): a flag that only prints is a flag whose caller reads `✅` on
+# a stdout the artefact never sees, and the release of record's document stayed failing the very check
+# the migration was run to satisfy. `--print` is the read-only form and says so on stderr; a document
+# that already passes is refused unless `--force`. The migrated object says it was migrated rather than
+# pretending it was measured this way.
+verdict_migrate() {  # $1 old path → writes the corrected object, or prints it with --print
+    local path="$1" staged
     if [[ ! -f "$path" ]]; then
         echo "local-ci: --verdict-migrate: no document at $path" >&2
         return 2
     fi
-    python3 - "$path" "$(tree_root)" <<'PYDOC'
+    if [[ "$MIGRATE_PRINT" != "true" && "$MIGRATE_FORCE" != "true" ]]; then
+        # "Already resolves" is the checker's answer, not a key test: the field that exists is checked.
+        if verdict_check "$path" >/dev/null 2>&1; then
+            printf 'local-ci: --verdict-migrate: %s already passes --verdict-check — nothing to repair.\n' "$path" >&2
+            printf '  rewriting a document that passes is a change to a record, not a repair. --force if you mean it.\n' >&2
+            return 1
+        fi
+    fi
+    staged="$path.migrate.$$"
+    python3 - "$path" "$(tree_root)" > "$staged" <<'PYDOC' || { rm -f "$staged"; return 2; }
 import json, subprocess, sys
 
 path, root = sys.argv[1], sys.argv[2]
@@ -343,6 +355,24 @@ doc["migrated"] = ("#1695: this document predates `commit`/`tree`/`steps`; `comm
                    "recorded no steps.")
 print(json.dumps(doc, sort_keys=False))
 PYDOC
+    if [[ "$MIGRATE_PRINT" == "true" ]]; then
+        # The caller asked for the read-only form: the object goes to stdout, the file is untouched.
+        cat "$staged"
+        rm -f "$staged"
+        printf 'local-ci: --verdict-migrate --print: nothing was written to %s\n' "$path" >&2
+        return 0
+    fi
+    # The write is a rename from a file in the same directory: a reader never sees half a document.
+    mv "$staged" "$path" || { rm -f "$staged"; return 2; }
+    # The migration's own claim is the checker's: after writing, the artefact passes. A migration that
+    # reports success while the document still fails is the defect this flag was filed for.
+    if verdict_check "$path" >/dev/null 2>&1; then
+        printf '✅ %s — migrated, and it now passes --verdict-check\n' "$path"
+        return 0
+    fi
+    printf '❌ %s — migrated, and it still fails --verdict-check\n' "$path" >&2
+    verdict_check "$path" 2>&1 | sed 's/^/   /' >&2
+    return 1
 }
 CRATES=("engine" "mcp" "cli" "actions" "server")
 REPORT_DIR="${REPORT_DIR:-.pi/output}"
@@ -370,7 +400,10 @@ usage() {
     echo "  --verdict[=<head>]  re-read a stored verdict instead of running (exit 3 if none stored)" >&2
     echo "  --verdict-check <path>   check a stored document: commit resolves, tree is that commit's" >&2
     echo "                           tree object, every row carries name/status/seconds/first_line (#1695)" >&2
-    echo "  --verdict-migrate <path> print the corrected object for a document written before #1695" >&2
+    echo "  --verdict-migrate <path> write the corrected object for a document written before #1695;" >&2
+    echo "                           a document that already passes is refused unless --force (#1705)" >&2
+    echo "  --print                  with --verdict-migrate: print only, and say on stderr that nothing" >&2
+    echo "                           was written" >&2
 }
 
 while [[ $# -gt 0 ]]; do
@@ -407,6 +440,12 @@ while [[ $# -gt 0 ]]; do
         --verdict-migrate)
             [[ $# -ge 2 ]] || { echo "local-ci: --verdict-migrate requires a path" >&2; usage; exit 2; }
             MIGRATE_DOCUMENT=true; DOCUMENT_PATH="$2"; shift 2 ;;
+        # `--print` is the read-only form of the migration: it says on stderr that nothing was written,
+        # because a caller who reads only stdout would otherwise believe the file changed.
+        --print) MIGRATE_PRINT=true; shift ;;
+        # Rewriting a document that already passes the check is a change to a record, not a repair: it
+        # needs to be asked for.
+        --force) MIGRATE_FORCE=true; shift ;;
         --probe-exit=*) PROBE_EXIT="${1#*=}"; shift ;;
         --probe-exit)
             [[ $# -ge 2 ]] || { echo "local-ci: --probe-exit requires a value" >&2; usage; exit 2; }
@@ -735,7 +774,9 @@ if [[ "$SELF_TEST" == "true" ]]; then
     }
     contains() {  # $1 label, $2 haystack, $3 needle
         checks=$((checks + 1))
-        if printf '%s' "$2" | grep -qF "$3"; then
+        # `--` so a needle that begins with a dash (a flag being named, which is the common case) is a
+        # needle and not an option: the assertion is "the refusal names --force", not "grep parsed it".
+        if printf '%s' "$2" | grep -qF -- "$3"; then
             echo -e "  ${GREEN}✅${NC} $1"
         else
             echo -e "  ${RED}❌${NC} $1 — '$3' not in: $(printf '%s' "$2" | head -3 | tr '\n' ' ')"
@@ -1012,6 +1053,37 @@ if [[ "$SELF_TEST" == "true" ]]; then
         "$(verdict_check "$tmp/rows/mutated.json" >/dev/null 2>&1; echo $?)" "1"
     check "the mutation is refused by naming the tree it should carry" \
         "$(verdict_check "$tmp/rows/mutated.json" 2>&1 | grep -c "$(tree_object | cut -c1-12)")" "1"
+    # ── the migration that writes (#1705) ──
+    # The old shape: a commit in the `tree` field, no `commit`, no `steps`, and a `not_judged` count with
+    # no rows behind it. The migration's claim is not that it ran — it is that the artefact passes
+    # afterwards, which is the difference between a repair and a printer.
+    mkdir -p "$tmp/mig"
+    python3 - "$(tree_sha)" "$tmp/mig/old.json" <<'PYMIG'
+import json, sys
+json.dump({"verdict": "passed", "tree": sys.argv[1], "dirty": 0, "passed": 126, "failed": 0,
+           "not_judged": 1, "stage_seconds": 825, "wall_seconds": 735}, open(sys.argv[2], "w"))
+PYMIG
+    check "M1: the old shape fails the checker"         "$(verdict_check "$tmp/mig/old.json" >/dev/null 2>&1; echo $?)" "1"
+    # --print is the read-only form, and it says so on stderr rather than leaving the caller to notice
+    # that the file's mtime never moved.
+    out="$(bash "$0" --verdict-migrate "$tmp/mig/old.json" --print 2>"$tmp/mig/print.err")" && code=0 || code=$?
+    check "M1: --print exits 0" "$code" "0"
+    check "M1: --print leaves the document as it found it"         "$(python3 -c 'import json,sys;print("untouched" if "steps" not in json.load(open(sys.argv[1])) else "rewritten")' "$tmp/mig/old.json")" "untouched"
+    contains "M1: --print says on stderr that nothing was written" "$(cat "$tmp/mig/print.err")" "nothing was written"
+    check "M1: --print prints the corrected object"         "$(printf '%s' "$out" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(len(d["steps"]))')" "0"
+    # V2: the property is *after migrating, the artefact passes* — the check is run on the file, not on
+    # the migration's exit status.
+    bash "$0" --verdict-migrate "$tmp/mig/old.json" >/dev/null 2>&1 && code=0 || code=$?
+    check "M2: the migration exits 0" "$code" "0"
+    check "M2: and the document it wrote passes --verdict-check"         "$(bash "$0" --verdict-check "$tmp/mig/old.json" >/dev/null 2>&1; echo $?)" "0"
+    check "M2: the counted row it could not have had is named, not invented"         "$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d["not_judged"], d.get("not_judged_before_migration"))' "$tmp/mig/old.json")" "0 1"
+    # A document that already passes is a record, not a defect: rewriting it needs --force.
+    out="$(bash "$0" --verdict-migrate "$tmp/mig/old.json" 2>&1)" && code=0 || code=$?
+    check "M3: a document that already passes is refused" "$code" "1"
+    contains "M3: and the refusal names the flag that would proceed" "$out" "--force"
+    check "M3: --force rewrites it"         "$(bash "$0" --verdict-migrate "$tmp/mig/old.json" --force >/dev/null 2>&1; echo $?)" "0"
+    check "M4: a path that is not a document is exit 2, not a silent success"         "$(bash "$0" --verdict-migrate "$tmp/mig/absent.json" >/dev/null 2>&1; echo $?)" "2"
+
     # And "nothing stored" must be its own answer, or a missing verdict would read like a verdict.
     out="$(verdict_for "0000000000" 2>&1)" && code=0 || code=$?
     check "AC2: an unseen head is exit 3, not an empty success" "$code" "3"
