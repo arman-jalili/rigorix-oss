@@ -344,6 +344,7 @@ doc["migrated"] = ("#1695: this document predates `commit`/`tree`/`steps`; `comm
 print(json.dumps(doc, sort_keys=False))
 PYDOC
 }
+CRATES=("engine" "mcp" "cli" "actions" "server")
 REPORT_DIR="${REPORT_DIR:-.pi/output}"
 VALID_STAGES=" lint build packaged test security guards coverage docs integration "
 # The table's order, and the serial order: the legacy one, so `--jobs 1` reproduces what a
@@ -891,6 +892,12 @@ if [[ "$SELF_TEST" == "true" ]]; then
     check "--stage lint alone does not claim the suite" "$(gate_owns_the_suite && echo yes || echo no)" "no"
     SCHEDULED=()
     check "an empty schedule claims nothing" "$(gate_owns_the_suite && echo yes || echo no)" "no"
+
+    # ── the run has a subject ──
+    # A patch that deletes this declaration leaves the whole file parseable and the self-test green,
+    # and the run dies at the banner with `CRATES[*]: unbound variable` (#1695, measured). The list is
+    # five crates because the gate's own table has five; a wrong count is a crate nobody gates.
+    check "the crate list is declared, with the five the gate builds" "${#CRATES[@]}" "5"
 
     # ── a verdict carries its tree (2026-11-24) ──
     # A green whose subject moved is not a result: a `cargo update` mid-run changed Cargo.lock under a
