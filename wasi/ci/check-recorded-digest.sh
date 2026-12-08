@@ -40,9 +40,11 @@
 #      that is not the page's is the #1509 defect whether or not the sentence claims it. Only the
 #      abbreviation refusal is subject-scoped, because only it depends on what the number is *for*.
 #
-#   5. `--pre-tag` asks the same question of the `[Unreleased]` section before anything is
-#      published: an abbreviated artifact digest is caught on `main`, not on a tag that cannot move
-#      without lying about what built the artifacts.
+#   5. `--pre-tag` asks the same question of the sections a tag does not exist for yet — the
+#      **pending version's** section (read from the workspace manifest) and `[Unreleased]`. An
+#      abbreviated artifact digest is caught on `main`, not on a tag that cannot move without lying
+#      about what built the artifacts. `v1.18.0` shipped with two 1.17.0 prefixes inside `[1.18.0]`
+#      and `[Unreleased]` was empty, so asking only the latter answered a different question (#1714).
 #
 # Usage notes: the page's digest is read from the release (`gh release download`), so the
 # comparison is against what a download produces — not against a number in a workflow.
@@ -226,31 +228,65 @@ page_digest() {
   cut -d' ' -f1 "$f"
 }
 
-# ── pre-tag: the same question, asked of [Unreleased], before a tag exists ──
+# The version the tree is about to release, from the manifest rather than from a section heading:
+# `[1.18.0]` is written before the tag exists, and its version is the workspace's.
+pending_version() {
+  # The workspace root may carry the version, and in this tree it does not: each member does, and
+  # `engine` is the one the release train is judged by. Both shapes are read, the root first.
+  python3 - "$DOCS_ROOT" <<'PY'
+import os, re, sys
+root = sys.argv[1]
+def version(path, header):
+    try:
+        text = open(path).read()
+    except FileNotFoundError:
+        return ""
+    m = re.search(r'^\[' + re.escape(header) + r'\][^\[]*?^version\s*=\s*"([^"]+)"', text, re.M | re.S)
+    return m.group(1) if m else ""
+print(version(os.path.join(root, "Cargo.toml"), "workspace.package")
+      or version(os.path.join(root, "engine", "Cargo.toml"), "package"))
+PY
+}
+
+# ── pre-tag: the same question, asked of the pending sections, before a tag exists ──
 # On a tag this check can only ever fail *after* publication, and a tag cannot move without lying
 # about what built the artifacts (#1614). The half of the rule that needs no page — "this release's
 # artifact digest may not be a prefix" — is therefore asked of `[Unreleased]` on `main` as well.
 if [ "$MODE" = "pre-tag" ]; then
-  out=$(scan "$DOCS_ROOT/CHANGELOG.md" "" "Unreleased" 2>/dev/null || true)
-  abbreviated=$(printf '%s\n' "$out" | grep -F ':ABBREV:SUBJECT:' || true)
-  skipped=$(printf '%s\n' "$out" | grep -F ':ABBREV:OTHER:' || true)
-  if [ -n "$skipped" ]; then
-    while IFS= read -r line; do
-      [ -z "$line" ] && continue
-      echo "⏭  ${line%%:ABBREV:*} — ${line##*:ABBREV:OTHER:} is a prefix about something that is not"
-      echo "   this release's artifact: not compared, and not required to be full"
-    done <<< "$skipped"
+  # One function, two callers: `verdict()` asks `scan` about the tag that exists, and this asks it
+  # about the sections that will become one. The versions differ; the rule and the code do not.
+  pending=$(pending_version 2>/dev/null || true)
+  if [ -z "$pending" ]; then
+    echo "✗ the workspace manifest names no version, so there is no pending section to check" >&2
+    echo "  ($DOCS_ROOT/Cargo.toml has no [workspace.package] version)" >&2
+    exit 1
   fi
-  if [ -n "$abbreviated" ]; then
-    while IFS= read -r line; do
-      [ -z "$line" ] && continue
-      echo "✗ ${line%%:ABBREV:*} — ${line##*:ABBREV:SUBJECT:} is abbreviated, and its sentence says it"
-      echo "   is this release's artifact: quote the 64 characters the page will carry"
-    done <<< "$abbreviated"
+  status=0
+  for version in "$pending" "Unreleased"; do
+    out=$(scan "$DOCS_ROOT/CHANGELOG.md" "" "$version" 2>/dev/null || true)
+    skipped=$(printf '%s\n' "$out" | grep -F ':ABBREV:OTHER:' || true)
+    if [ -n "$skipped" ]; then
+      while IFS= read -r line; do
+        [ -z "$line" ] && continue
+        echo "⏭  ${line%%:ABBREV:*} — ${line##*:ABBREV:OTHER:} is a prefix about something that is not"
+        echo "   this release's artifact: not compared, and not required to be full"
+      done <<< "$skipped"
+    fi
+    abbreviated=$(printf '%s\n' "$out" | grep -F ':ABBREV:SUBJECT:' || true)
+    if [ -n "$abbreviated" ]; then
+      while IFS= read -r line; do
+        [ -z "$line" ] && continue
+        echo "✗ ${line%%:ABBREV:*} — ${line##*:ABBREV:SUBJECT:} is abbreviated, and its sentence says it"
+        echo "   is this release's artifact: quote the 64 characters the page will carry"
+      done <<< "$abbreviated"
+      status=1
+    fi
+  done
+  if [ "$status" -ne 0 ]; then
     echo "  caught before publication, which is the only time this rule is cheap to fix" >&2
     exit 1
   fi
-  echo "✅ [Unreleased] quotes no abbreviated artifact digest"
+  echo "✅ [$pending] and [Unreleased] quote no abbreviated artifact digest"
   exit 0
 fi
 
@@ -330,10 +366,14 @@ v1.14.2's build was \`ab77bb82…\`, per its own page."
   esac
 
   # ── the pre-tag question (#1614): asked of [Unreleased], before anything is published ──
-  pre_tag_case() {  # pre_tag_case <label> <expect pass|fail> <unreleased body>
-    local label="$1" expect="$2" body="$3" out status
+  # The tree states the version it is about to release; the check reads it from there, not from a
+  # heading it might not find. A fixture without one is a fixture about nothing (#1714: the fixture
+  # that inherits the host's state is a fixture about the host).
+  printf '[workspace]\nmembers = []\n\n[workspace.package]\nversion = "1.14.3"\n' > "$scratch/Cargo.toml"
+  pre_tag_case() {  # pre_tag_case <label> <expect pass|fail> <unreleased body> [pending body]
+    local label="$1" expect="$2" body="$3" pending="${4:-$other}" out status
     printf '# Changelog\n\n## [Unreleased]\n\n%s\n\n## [1.14.3] - 2026-11-09\n\n%s\n' \
-      "$body" "$other" > "$scratch/CHANGELOG.md"
+      "$body" "$pending" > "$scratch/CHANGELOG.md"
     printf '# Runbook\n' > "$scratch/docs/runbook.md"
     set +e
     out=$(bash "$0" --pre-tag --docs-root "$scratch" 2>&1)
@@ -350,6 +390,54 @@ v1.14.2's build was \`ab77bb82…\`, per its own page."
     "- This release carries \`ab77bb82…\` (1,899,431 bytes)."
   pre_tag_case "pre-tag: a prefix about a constant in [Unreleased] is skipped" pass \
     "- The constant moved from \`266d95c7…\` to \`57857e69…\`."
+  # #1714's shape, in miniature: `[Unreleased]` is empty and the prefix is in the section that will
+  # become the release. Asking only `[Unreleased]` answered a question nobody was asking.
+  pre_tag_case "pre-tag: the pending version's section is asked too, not only [Unreleased]" fail \
+    "- Nothing yet." "- This release carries \`ab77bb82…\` (1,899,431 bytes)."
+  pre_tag_case "pre-tag: and the pending section's prefix is named by file and line" fail \
+    "- Nothing yet." "- Nothing is recorded here yet.
+- Later, this release carries \`ab77bb82…\` (1,899,431 bytes)."
+
+  # A tree that does not say which version it is about to release cannot be asked the question.
+  printf '# Changelog\n\n## [Unreleased]\n\n- Nothing yet.\n' > "$scratch/CHANGELOG.md"
+  mv "$scratch/Cargo.toml" "$scratch/Cargo.toml.aside"
+  set +e
+  out=$(bash "$0" --pre-tag --docs-root "$scratch" 2>&1)
+  status=$?
+  set -e
+  mv "$scratch/Cargo.toml.aside" "$scratch/Cargo.toml"
+  [ "$status" -eq 1 ] || { echo "✗ self-test: a tree with no pending version did not fail (status $status)" >&2; exit 1; }
+  case "$out" in
+    *"names no version"*) echo "  ✓ pre-tag: a tree with no pending version is refused, naming the manifest" ;;
+    *) echo "✗ self-test: the refusal did not name the missing version: $out" >&2; exit 1 ;;
+  esac
+
+  # The tree this repository is: each member carries its own version, so the root has no
+  # `[workspace.package] version`. A check that only read the root would refuse every real tree.
+  printf '[workspace]\nmembers = []\n' > "$scratch/Cargo.toml"
+  mkdir -p "$scratch/engine"
+  printf '[package]\nname = "rigorix-engine"\nversion = "1.14.3"\n' > "$scratch/engine/Cargo.toml"
+  set +e
+  out=$(bash "$0" --pre-tag --docs-root "$scratch" 2>&1)
+  status=$?
+  set -e
+  [ "$status" -eq 0 ] || { echo "✗ self-test: the per-member manifest shape was refused: $out" >&2; exit 1; }
+  echo "  ✓ pre-tag: the pending version is read from the member manifest when the root has none"
+  rm -f "$scratch/engine/Cargo.toml"
+  rmdir "$scratch/engine" 2>/dev/null || true
+  printf '[workspace]\nmembers = []\n\n[workspace.package]\nversion = "1.14.3"\n' > "$scratch/Cargo.toml"
+
+  # One function, two callers (AC2): the same text through the tag's entry point and the pre-tag
+  # entry point is classified identically, because both call `scan`.
+  printf '# Changelog\n\n## [1.14.3] - 2026-11-09\n\n- This release carries \`ab77bb82…\` (1,899,431 bytes).\n' > "$scratch/CHANGELOG.md"
+  by_tag=$(scan "$scratch/CHANGELOG.md" "v1.14.3" "" | grep ':ABBREV:')
+  by_pending=$(scan "$scratch/CHANGELOG.md" "" "1.14.3" | grep ':ABBREV:')
+  if [ -n "$by_tag" ] && [ "$by_tag" = "$by_pending" ]; then
+    echo "  ✓ one scan(): the tag's question and the pending question read a line the same way"
+  else
+    echo "✗ self-test: the two callers disagree — tag: $by_tag / pending: $by_pending" >&2
+    exit 1
+  fi
 
   echo "✅ every seed behaved as stated"
   exit 0

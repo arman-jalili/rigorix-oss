@@ -408,6 +408,14 @@ jobs:
             done
           done
 
+      # #1714: the release section is written *before* the tag exists, and the job that reads it on a
+      # tag can only fail after publication — `v1.18.0` shipped with two 1.17.0 prefixes inside
+      # `[1.18.0]` and its verification job was red for a sentence. This asks the same question of the
+      # pending section, on the branch, while the answer is still a one-line edit. It is the same
+      # `scan()` the tag check calls; only the version differs.
+      - name: 🕰 The pending release section quotes no abbreviated digest
+        run: bash wasi/ci/check-recorded-digest.sh --pre-tag
+
   # ── Stage 6: Integration ──────────────────────────────────────
   integration:
     name: 🔗 Integration
