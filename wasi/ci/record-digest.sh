@@ -58,6 +58,7 @@ while [ $# -gt 0 ]; do
     --platform) [ $# -ge 2 ] || { echo "record-digest: --platform needs a label" >&2; exit 2; }; PLATFORM="$2"; shift 2 ;;
     --artifact) [ $# -ge 2 ] || { echo "record-digest: --artifact needs a path" >&2; exit 2; }; ARTIFACT="$2"; shift 2 ;;
     --changelog) [ $# -ge 2 ] || { echo "record-digest: --changelog needs a path" >&2; exit 2; }; CHANGELOG="$2"; shift 2 ;;
+    --root) [ $# -ge 2 ] || { echo "record-digest: --root needs a directory" >&2; exit 2; }; ROOT="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     -*) echo "record-digest: unknown argument '$1'" >&2; usage; exit 2 ;;
     *) VERSION="${1#v}"; shift ;;
@@ -235,7 +236,6 @@ do_self_test() {
   local good bad
   good="$(sha256_of "$tmp/artifact.wasm")"
   bad="00000000000000000000000000000000000000000000000000000000000000ff"
-  local real_changelog="$CHANGELOG"
 
   case_() {  # case_ <label> <expect ok|refuse> <changelog body> <version> [extra args...]
     local label="$1" expect="$2" body="$3" version="$4"; shift 4
@@ -262,20 +262,26 @@ do_self_test() {
   case_ "a prefix is not read as a digest (#1509)" refuse \
     "$(printf '# Changelog\n\n## [9.9.9] - 2026-01-01\n\n- the artifact is `%s…`.\n' "${good:0:8}")" "9.9.9"
 
-  # A record refuses when the tag is already cut. `v1.17.0` is a real tag in this repository, so
-  # the probe is the real one — the fixture does not have to invent a tag state.
+  # A record refuses when the tag is already cut. The tag state is built here rather than borrowed from
+  # this checkout: `actions/checkout` on a pull request fetches one commit and no tags, so a fixture that
+  # asked `git rev-parse refs/tags/v1.17.0` passed on a laptop and failed in CI (measured, run 48073085972).
+  mkdir -p "$tmp/repo"
+  git -C "$tmp/repo" init -q .
+  git -C "$tmp/repo" -c user.email=fix@example.com -c user.name=fixture commit -q --allow-empty -m "the release section"
+  git -C "$tmp/repo" tag -a v9.9.9 -m "a tag that already exists"
+  printf '# Changelog\n\n## [9.9.9] - 2026-01-01\n\n- the release notes.\n' > "$tmp/repo/CHANGELOG.md"
   local rec_out status=0
-  rec_out="$(bash "$0" 1.17.0 --platform "$RELEASE_PLATFORM" --artifact "$tmp/artifact.wasm" --changelog "$real_changelog" 2>&1)" || status=$?
+  rec_out="$(bash "$0" 9.9.9 --platform "$RELEASE_PLATFORM" --artifact "$tmp/artifact.wasm" --changelog "$tmp/repo/CHANGELOG.md" --root "$tmp/repo" 2>&1)" || status=$?
   if [ "$status" -ne 0 ] && printf '%s' "$rec_out" | grep -q 'already exists'; then
     printf '  ✅ recording against a tag that already exists is refused (%s)\n' "$(printf '%s' "$rec_out" | head -1)"
     ok=$((ok + 1))
   else
-    printf '  ❌ recording against the existing v1.17.0 tag was not refused\n'; ko=$((ko + 1))
+    printf '  ❌ recording against an existing tag was not refused (status %d)\n' "$status"; ko=$((ko + 1))
   fi
 
   # A version with no section is refused: the digest would land where nothing reads it.
   status=0
-  rec_out="$(bash "$0" 9.9.8 --platform "$RELEASE_PLATFORM" --artifact "$tmp/artifact.wasm" --changelog "$real_changelog" 2>&1)" || status=$?
+  rec_out="$(bash "$0" 9.9.8 --platform "$RELEASE_PLATFORM" --artifact "$tmp/artifact.wasm" --changelog "$tmp/repo/CHANGELOG.md" --root "$tmp/repo" 2>&1)" || status=$?
   if [ "$status" -ne 0 ] && printf '%s' "$rec_out" | grep -q 'no .* section'; then
     printf '  ✅ a version with no CHANGELOG section is refused\n'; ok=$((ok + 1))
   else
