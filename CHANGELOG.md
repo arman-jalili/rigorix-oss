@@ -2,6 +2,11 @@
 
 ## [1.18.0] - 2026-12-08
 
+
+- **`v1.18.0`'s WASI artifact** is `56b9b371ea6f2f1e03f9be9ac67cfbedafaa3e47812409741cbf41080552c81a` (1908214 bytes), built by `wasi/ci/build.sh` for `wasm32-wasip1`
+  from the tree at `cbee82e2`, recorded **before the tag existed** so the release run can verify it (#1702).
+  `wasi/ci/check-recorded-digest.sh v1.18.0` compares this number with the release page's.
+
 The gate's verdict became an artefact an auditor can check, and the release of record's own artefact was repaired
 without moving its tag. No engine behaviour changed; the public API is untouched, and a host on `=1.17.0` can stay there.
 
