@@ -70,7 +70,7 @@ jobs:
         run: |
           set -euo pipefail
           branch="release/digest-${VERSION}"
-          git config user.name  "rigorix-release-bot"
+          git config user.name  "release-bot"          # not a `rigorix-<name>` token: that is a repository
           git config user.email "release-bot@users.noreply.github.com"
           git switch -c "$branch"
           git add CHANGELOG.md

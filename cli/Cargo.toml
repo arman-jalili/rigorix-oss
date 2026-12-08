@@ -18,7 +18,7 @@ default = []
 pinned-inputs = []
 
 [dependencies]
-rigorix-engine = { path = "../engine", version = "1.17.0" }
+rigorix-engine = { path = "../engine", version = "1.18.0" }
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
