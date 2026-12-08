@@ -185,7 +185,11 @@ for i, line in enumerate(lines):
         insert = i + 1
         if insert < len(lines) and lines[insert].strip() == '':
             insert += 1
-        lines.insert(insert, '\n' + bullet)
+        # A blank line after the block as well as before it: without it the release's own prose is
+        # glued to the bullet's last line and reads as one sentence (measured on the first recording
+        # for 1.18.0: "…compares this number with the release page's.The gate's verdict became an
+        # artefact an auditor can check"). The block is a paragraph, so it ends like one.
+        lines.insert(insert, '\n' + bullet.rstrip('\n') + '\n\n')
         break
 else:
     sys.exit(1)
@@ -315,6 +319,25 @@ do_self_test() {
   else
     printf '  ❌ recording wrote nothing\n'; ko=$((ko + 1))
   fi
+  # …and it is a paragraph: the release's own prose must not be glued to the bullet's last line. The
+  # fixture below keeps one sentence after the heading, and the claim is that after recording it still
+  # begins a line of its own, separated by a blank one (measured on the first 1.18.0 recording, where
+  # "…compares this number with the release page's." ran straight into "The gate's verdict became…").
+  if python3 - "$tmp/CHANGELOG.md" <<'PYGLUE'
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+head = next(i for i, l in enumerate(lines) if l.startswith('## [9.9.6]'))
+start = next(i for i in range(head, len(lines)) if lines[i].startswith('- **`v9.9.6`'))
+end = start
+while end + 1 < len(lines) and lines[end + 1].startswith('  '):
+    end += 1
+sys.exit(0 if end + 1 < len(lines) and lines[end + 1] == '' and lines[end + 2] == '- the release notes.' else 1)
+PYGLUE
+  then
+    printf '  ✅ the recorded block is a paragraph: the release prose is not glued to it\n'; ok=$((ok + 1))
+  else
+    printf '  ❌ the recorded block runs into the release prose (no blank line after it)\n'; ko=$((ko + 1))
+  fi
   status=0
   rec_out="$(bash "$0" 9.9.6 --platform "$RELEASE_PLATFORM" --artifact "$tmp/artifact.wasm" --changelog "$tmp/CHANGELOG.md" 2>&1)" || status=$?
   if [ "$status" -eq 0 ] && printf '%s' "$rec_out" | grep -q 'already records'; then
@@ -341,7 +364,7 @@ do_self_test() {
     printf '  ❌ a recording on another host was accepted\n'; ko=$((ko + 1))
   fi
 
-  local total=11
+  local total=12
   printf 'self-test: %d/%d assertions\n' "$ok" "$total"
   if [ "$ko" -ne 0 ]; then exit 1; fi
   exit 0

@@ -93,6 +93,17 @@ jobs:
           and it is why `v1.17.0`'s last verification job was red.
           BODY
           )"
-          gh pr create --head "$branch" \
-            --title "release: record v${VERSION}'s WASI digest before the tag (#1702)" \
-            --body "$body"
+          # A repository may forbid Actions from opening pull requests ("Allow GitHub Actions to create
+          # and approve pull requests" off). That is a setting, not a defect in the recording — the line is
+          # pushed and verified by then — so the job says which setting and how to finish, and fails,
+          # because a release step that did not complete must not report success (#1702).
+          if ! gh pr create --head "$branch" \
+              --title "release: record v${VERSION}'s WASI digest before the tag (#1702)" \
+              --body "$body"; then
+            echo "::error title=A pull request must be opened by a human::the digest is committed and pushed to"
+            echo "   $branch, and the branch is verified. This repository does not permit GitHub Actions to"
+            echo "   open pull requests, so open it:"
+            echo "   https://github.com/${{ github.repository }}/compare/main...${branch}?expand=1"
+            echo "   then merge it BEFORE the tag is cut."
+            exit 1
+          fi
