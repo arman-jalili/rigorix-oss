@@ -32,10 +32,11 @@ release inherits the same work.
    bash wasi/ci/record-digest.sh <version> --verify
    ```
 
-   **Run it where the release runs.** The artifact is reproducible per host, not across hosts: the
-   tagged tree `ef532562` builds `7eac2eaf…` (1,908,177 B) on `ubuntu-latest` and `eaf3e41e…`
-   (1,908,406 B) on macOS. The script refuses on any platform but `ubuntu-latest` for that reason —
-   a number measured elsewhere denotes an artifact nobody downloads (#1509).
+   **Run it where the release runs.** The artifact is reproducible per host, not across hosts: one
+   tagged tree built 1,908,177 B on `ubuntu-latest` and 1,908,406 B on macOS, 229 bytes apart, and
+   `docs/releases/1.17.0.md` carries both numbers in full. The script refuses on any platform but
+   `ubuntu-latest` for that reason — a number measured elsewhere denotes an artifact nobody
+   downloads (#1509).
 
    Why this is a step rather than a line in `release.yml`: the release's last job checks out the
    **tag**, so the digest it verifies must already be inside the tagged tree, and the artifact comes
@@ -49,7 +50,15 @@ release inherits the same work.
    bash .github/scripts/check-packaged-surface.sh   # the tarball a consumer downloads
    bash .pi/scripts/validate-docs.sh                # the changelog and the ADR references
    bash .pi/scripts/validate-release-train.sh       # every publishable member is on the train
+   bash .pi/scripts/validate-release-digest-sections.sh  # ADR-028: a release section quotes only its own, in full
    ```
+
+   **ADR-028, and why it is enforced on the writing side.** A reader of a release section asks one
+   question — what is this release's artifact — so a digest written as a prefix (`7eac2eaf…`) is read
+   as the answer, whether or not the sentence meant it that way. `v1.18.0` shipped with two of 1.17.0's
+   prefixes inside `[1.18.0]` and its verification job was red for a sentence, after every artifact was
+   published. The guard refuses a prefix in any release section; name the release instead of quoting its
+   number, and quote your own release's digest in full.
 
    The first one is the one that matters most and the one that was missing:
    `1.16.0` was tagged and published nothing because `run_receipt` lost a

@@ -1,5 +1,21 @@
 ## [Unreleased]
 
+### Added
+
+- **`validate-release-digest-sections.sh`** (ADR-028, #1714): a release section quotes a digest only in full and only
+  its own; another release's digest is named by version, never by prefix. `v1.18.0`'s verification job was red for a
+  sentence — two of 1.17.0's prefixes inside `[1.18.0]` — after every artifact had been published. The guard runs in the
+  gating set, so the same mistake reddens a branch instead of a tag. A quotation (a fence, or an indented block after a
+  blank line) is not a claim and is skipped.
+
+### Fixed
+
+- **`check-recorded-digest.sh --pre-tag` asked the wrong section** (#1714). It asked `[Unreleased]`, which was empty
+  while the two prefixes sat in `[1.18.0]` — the section that becomes the release. It now asks the pending version's
+  section too, read from the workspace manifest or the `engine` member, through the same `scan()` the tag check calls;
+  red on `9fb9001d` naming `CHANGELOG.md:23` and `:24`, green on the fix. The `📝 Documentation` job runs it on every
+  branch that moves the CHANGELOG.
+
 ## [1.18.0] - 2026-12-08
 
 
@@ -177,7 +193,7 @@ without moving its tag. No engine behaviour changed; the public API is untouched
   zero `.cwd(` call sites in `engine/src`); it is now refused with `cwd_unsupported` and a message saying the step was not
   run, because a step that silently runs somewhere else is the defect. And a precondition provider endpoint must be `https://`
   unless `RIGORIX_PRECONDITION_ALLOW_PLAINTEXT` names the host — the provider's answer gates a step, so an on-path attacker
-  would decide it. The runner image is **pinned by digest** in `action.yml` (`@sha256:c581eefa…`,
+  would decide it. The runner image is **pinned by digest** in `action.yml` (`@sha256:c581eefa7e1204119c44a8800647347c7163d542b568511b99741b1eb4e8e552`,
   the multi-arch index of 2026-11-24) instead of following the mutable `:latest` tag, with the command to update it written
   beside it — a tag under a registry credential is a place where what every consumer executes can change without a commit.
 - **The advertised MCP schema is the contract, `validate_plan` sees an unknown tool, and the caller gets the output**

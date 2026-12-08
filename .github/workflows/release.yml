@@ -10,6 +10,17 @@ name: Release
 on:
   push:
     tags: ["v*.*.*"]
+  # ADR-028 D5: a published tag's verification can be re-run without moving the tag and without
+  # publishing anything. `v1.18.0`'s run was red on a docs row after every artifact was published,
+  # and the repair landed after the tag — so the only way to show the row green on that tag is to
+  # run *this job* again against it, with the record read from the branch that carries the repair.
+  # Every publishing job is guarded to `push`, so a dispatch verifies and publishes nothing.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "the published tag to verify (for example v1.18.0)"
+        required: true
+        type: string
 
 env:
   CARGO_TERM_COLOR: always
@@ -18,6 +29,8 @@ jobs:
   # ── Gate: Verify tag matches Cargo.toml versions ──────────────
   verify:
     name: 🔍 Verify
+    # A dispatch verifies; it never publishes (ADR-028 D5).
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     # `npm_ready` is read from the committed readiness state, not guessed. `hashFiles`
     # cannot be used for this: a job-level `if` is evaluated before `actions/checkout`, so
@@ -307,7 +320,8 @@ jobs:
     # nobody can find cannot happen here, and a registry that is slow reddens the run without
     # taking the address away.
     needs: [github-release, publish-wasm-npm]
-    if: always() && needs.github-release.result == 'success'
+    # A dispatch verifies; it never publishes (ADR-028 D5).
+    if: always() && github.event_name == 'push' && needs.github-release.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -346,7 +360,8 @@ jobs:
     # v1.9.5 runs did exactly that before the skip-guard was fixed. `success()`
     # is the default for a job with `needs`; it is written out so the intent
     # survives future edits.
-    if: success()
+    # A dispatch verifies; it never publishes (ADR-028 D5).
+    if: success() && github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -450,10 +465,25 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      # A tag push names its tag; a dispatch is told which published tag to verify.
+      TAG_NAME: ${{ inputs.tag || github.ref_name }}
     steps:
+      # The artifact half is the tag's: `package-wasi`'s artifact on a release run, the page's own
+      # assets otherwise. The docs half is the *record's* (ADR-028 D5): a release record is repaired
+      # after the tag, and a tag that cannot move must not be able to hold its own record hostage.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Check out the release's record
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: docs-main
 
       - name: Name the failure when the page was never created
+        if: github.event_name == 'push'
         run: |
           if [ "${{ needs.github-release.result }}" != "success" ]; then
             echo "❌ the release page was not created (github-release: ${{ needs.github-release.result }})."
@@ -474,14 +504,14 @@ jobs:
             EXPECT=$(gh run download "$GITHUB_RUN_ID" --name rigorix_gate_wasi --dir built >/dev/null 2>&1 \
               && cut -d' ' -f1 built/rigorix_gate_wasi.wasm.sha256) || EXPECT=""
             if [ -n "$EXPECT" ]; then
-              bash wasi/ci/check-release-asset.sh "$GITHUB_REF_NAME" --expect "$EXPECT"
-              bash wasi/ci/check-recorded-digest.sh "$GITHUB_REF_NAME"
+              bash wasi/ci/check-release-asset.sh "$TAG_NAME" --expect "$EXPECT"
+              bash wasi/ci/check-recorded-digest.sh "$TAG_NAME" --docs-root docs-main
               exit 0
             fi
             echo "⚠ the built artifact could not be fetched from this run; checking the page alone"
           fi
-          bash wasi/ci/check-release-asset.sh "$GITHUB_REF_NAME"
+          bash wasi/ci/check-release-asset.sh "$TAG_NAME"
           # #1509: the page is sound and the docs were not. A digest the docs record for this tag
           # has to be the page's, and `v1.14.3` shipped with a number measured from the tree before
           # the version bump — an artifact that never existed.
-          bash wasi/ci/check-recorded-digest.sh "$GITHUB_REF_NAME"
+          bash wasi/ci/check-recorded-digest.sh "$TAG_NAME" --docs-root docs-main
