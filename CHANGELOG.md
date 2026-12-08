@@ -33,11 +33,15 @@
 
 ### Changed
 
-- **`run_receipt`'s own surface test runs a tool that exists.** `tests/run_receipt_surface.rs` submitted
+- **`run_receipt`'s own surface test runs a tool that exists** (#1689). `tests/run_receipt_surface.rs` submitted
   `tool: "file-read"`; the dispatchable name is `file_read`, so the step could not succeed and the test's digest-only
   assertions never noticed. Two new tests run a real `file_write` and assert the four things the epic is about — the file
   with its declared content, exactly one task result, the met claim against the file system, and the observed effect with a
   digest — with a negative control in the same file: a step whose output names a path it did not write records no effect.
+- **`tests/receipt_truth_one_door.rs`: the same claim measured through the published door** (#1685). Four cases — CWD
+  elsewhere, CWD equal, an absolute path outside the tree, and an approval pause — and it is the test that falsified the
+  epic's own hypothesis: the two runs whose outcomes disagreed (`Completed` with a file in a tree the record did not name,
+  and a file in the tree it did) printed the **same** sentence, because the per-step set was empty in both.
 
 - **A gate verdict is a file, not scrollback** (#1679). `local-ci --json` printed the object and wrote nothing, and
   `.pi/output/` is gitignored, so a "passed: 126, failed: 0" quoted in a PR body could not be checked after the run that
