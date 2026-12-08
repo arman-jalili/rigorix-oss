@@ -266,9 +266,13 @@ do_self_test() {
   # this checkout: `actions/checkout` on a pull request fetches one commit and no tags, so a fixture that
   # asked `git rev-parse refs/tags/v1.17.0` passed on a laptop and failed in CI (measured, run 48073085972).
   mkdir -p "$tmp/repo"
-  git -C "$tmp/repo" init -q .
-  git -C "$tmp/repo" -c user.email=fix@example.com -c user.name=fixture commit -q --allow-empty -m "the release section"
-  git -C "$tmp/repo" tag -a v9.9.9 -m "a tag that already exists"
+  # The identity is the fixture's, on every command that needs one: a CI runner has none configured, and
+  # an annotated tag needs a *tagger* as well as an author (measured: run 48073679717, job 147503413337,
+  # `fatal: empty ident name`). A fixture that inherits the host's git config is a fixture about the host.
+  gitq() { git -C "$tmp/repo" -c user.email=fixture@example.com -c user.name=fixture "$@"; }
+  gitq init -q . || { printf '  ❌ the tag fixture could not be built\n'; exit 1; }
+  gitq commit -q --allow-empty -m "the release section" || { printf '  ❌ the fixture commit failed\n'; exit 1; }
+  gitq tag -a v9.9.9 -m "a tag that already exists" || { printf '  ❌ the fixture tag failed\n'; exit 1; }
   printf '# Changelog\n\n## [9.9.9] - 2026-01-01\n\n- the release notes.\n' > "$tmp/repo/CHANGELOG.md"
   local rec_out status=0
   rec_out="$(bash "$0" 9.9.9 --platform "$RELEASE_PLATFORM" --artifact "$tmp/artifact.wasm" --changelog "$tmp/repo/CHANGELOG.md" --root "$tmp/repo" 2>&1)" || status=$?
