@@ -1,3 +1,40 @@
+## [Unreleased]
+
+## [1.18.0] - 2026-12-08
+
+The gate's verdict became an artefact an auditor can check, and the release of record's own artefact was repaired
+without moving its tag. No engine behaviour changed; the public API is untouched, and a host on `=1.17.0` can stay there.
+
+### Added
+
+- **`--verdict-check` and `--verdict-migrate`** (#1695, #1705). A stored run document now carries `commit` and `tree` as
+  two facts, and a `steps[]` row per check with `name`, `status`, `seconds` and the step's own first line of output;
+  `not_judged` is a row status with a reason, never a bare count. `--verdict-check <path>` says whether a document is
+  auditable and names what it is missing. `--verdict-migrate <path>` **writes** the corrected object, re-checks it and
+  reports the checker's answer; `--print` is the read-only form and says on stderr that nothing was written; a document
+  that already passes is refused unless `--force`, because rewriting a passing record is a change to a record.
+- **`wasi/ci/record-digest.sh`** (#1702): records the WASI artifact's digest *before* the tag exists, and refuses on any
+  host but the release's platform — the artifact is reproducible per host, not across hosts (measured: 7eac2eaf… at
+  1,908,177 B on `ubuntu-latest`, eaf3e41e… at 1,908,406 B on macOS for the same tree).
+- **`verify-digest.yml`** (#1702): rebuilds the tagged tree on `ubuntu-latest` and compares it with the recorded number.
+  `v1.17.0`'s row was closed by it — the tag's own tree reproduces the published digest byte for byte.
+
+### Fixed
+
+- **The reachability guard answers the same five times on one tree** (#1701). Its membership test was a two-process
+  pipeline under `set -o pipefail`, so either side's failure was read as "not declared": five serial runs agreed, and 30
+  concurrent runs disagreed three times, each on a different file. The declarations are written once per crate and the
+  test is one process with its own status; a status above 1 is now an error rather than a finding. The row also prints
+  the tree it ran on as its first line.
+- **The reference guard names both remedies, and a row nothing references is a failure** (#1703). A name that is not
+  registered now gets *say what it is* and *register it with the evidence*, labelled separately; five registry rows were
+  referenced nowhere and were removed.
+- **The release of record's gate document passes its own check** (#1705). `v1.17.0`'s artefact held a commit in the field
+  called `tree`, no `commit`, no `steps`, and a `not_judged` count with no subject, so `--verdict-check` on the artefact
+  of the release exited 1. It is repaired at `docs/evidence/gates/v1.17.0.json`, cited from its release record. The tag
+  does not move and the numbers are unchanged; `not_judged: 1` survives as `not_judged_before_migration` because that run
+  counted a row it never named.
+
 ## [1.17.0] - 2026-12-08
 
 ### Added

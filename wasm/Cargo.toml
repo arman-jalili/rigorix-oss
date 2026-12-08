@@ -1,6 +1,6 @@
 [package]
 name = "rigorix-gate-wasm"
-version = "1.17.0"
+version = "1.18.0"
 edition = "2024"
 description = "Portable Rigorix gate seam — deterministic WebAssembly slice that evaluates a proposed action and exports a verifiable record"
 license = "MIT OR Apache-2.0"

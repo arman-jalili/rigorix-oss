@@ -1,0 +1,94 @@
+# record-digest.yml — the number is written before the tag exists (#1702)
+#
+# `v1.17.0` published six crates, the npm module and its release page, and failed its last verification job on one
+# line: `✗ no document records a digest for v1.17.0`. The job checks out the **tag**, so the number it looks for has
+# to be inside the tagged tree, and the artifact it compares against is built by the same run — a row that cannot pass
+# on a first attempt, by construction.
+#
+# Two escapes were possible: move the tag (which breaks the one thing a tag certifies — that the artifact verified is
+# the artifact under it), or produce the number before the tag and write it down. This workflow is the second, in the
+# only place the number is valid: `record-digest.sh` refuses to record anywhere but the release's platform, because the
+# artifact is reproducible per host and not across hosts (measured: 7eac2eaf… at 1,908,177 B on ubuntu-latest,
+# eaf3e41e… at 1,908,406 B on macOS, same tree).
+#
+# It commits nothing to `main` and it does not tag: it opens a pull request that adds one line to the release section,
+# because the digest is a claim about a tree and a claim that lands unattended is a claim nobody read. The order that
+# makes the release row pass on its first run is: **record → merge → tag**.
+#
+# `workflow_dispatch` only: it is a step a human takes at the start of a release, with the version they are about to
+# cut. It exists on `main` for that reason — a dispatchable workflow that lives only on a feature branch is
+# unreachable, and `gh workflow run` answers "could not find any workflow with that name".
+name: record-digest
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "the version whose digest to record, before its tag exists (e.g. 1.18.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write        # push the release branch that carries the line
+  pull-requests: write   # open the pull request that lands it
+
+jobs:
+  record:
+    name: 🧾 Record the WASI digest before the tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # `record-digest.sh` refuses a version whose tag already exists
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+
+      - name: 🧱 Install the target the artifact is built for
+        run: rustup target add wasm32-wasip1
+
+      # The script is the instrument: it builds with `wasi/ci/build.sh` (the release's own command), refuses an
+      # existing tag, refuses a version with no CHANGELOG section, and never overwrites a different number.
+      - name: 🧾 Record
+        id: record
+        run: |
+          set -euo pipefail
+          bash wasi/ci/record-digest.sh "${{ inputs.version }}" --platform "${{ runner.os }}-latest"
+          echo "line<<EOF" >> "$GITHUB_OUTPUT"
+          git diff --stat -- CHANGELOG.md >> "$GITHUB_OUTPUT"
+          echo "EOF" >> "$GITHUB_OUTPUT"
+
+      - name: 🧾 Verify the recorded number against a fresh build
+        run: bash wasi/ci/record-digest.sh --verify "${{ inputs.version }}" --platform "${{ runner.os }}-latest"
+
+      - name: 📝 Open the pull request that lands the line
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          DIFFSTAT: ${{ steps.record.outputs.line }}
+        run: |
+          set -euo pipefail
+          branch="release/digest-${VERSION}"
+          git config user.name  "rigorix-release-bot"
+          git config user.email "release-bot@users.noreply.github.com"
+          git switch -c "$branch"
+          git add CHANGELOG.md
+          git commit -m "release: record v${VERSION}'s WASI digest before the tag (#1702)"
+          git push origin "$branch"
+          body="$(cat <<'BODY'
+          Recorded by `record-digest.yml` on the platform the release publishes from, by the script that
+          refuses to record anywhere else.
+
+          ```
+          ${DIFFSTAT}
+          ```
+
+          **This must merge before the tag is cut.** The release run checks out the tag and verifies the digest it
+          finds there; a number written after the tag is a number the tagged tree does not carry — that is #1702,
+          and it is why `v1.17.0`'s last verification job was red.
+          BODY
+          )"
+          gh pr create --head "$branch" \
+            --title "release: record v${VERSION}'s WASI digest before the tag (#1702)" \
+            --body "$body"

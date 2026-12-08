@@ -1,6 +1,6 @@
 [package]
 name = "rigorix-gate-wasi"
-version = "1.17.0"
+version = "1.18.0"
 edition = "2024"
 description = "The Rigorix gate as a WASI artifact: one JSON entry, six prologue imports that no decision reads, no host glue"
 license = "MIT OR Apache-2.0"
