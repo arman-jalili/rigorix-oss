@@ -33,6 +33,10 @@
 
 ### Changed
 
+- **`v1.17.0`'s published WASI artifact** is `7eac2eaf1a8a9bfb10f4429f3221813c4a6b11adb2c094bb6f7abcf1be463dba`
+  (1,908,177 bytes), built by `package-wasi` on `ubuntu-latest` at `ef532562` and carried by the `v1.17.0` release page
+  beside its `.sha256`. Quoted in full, from the page, because a prefix denotes no artifact and a number measured before
+  the tag denotes one that never shipped (#1509); `wasi/ci/check-recorded-digest.sh v1.17.0` compares these two.
 - **`run_receipt`'s own surface test runs a tool that exists** (#1689). `tests/run_receipt_surface.rs` submitted
   `tool: "file-read"`; the dispatchable name is `file_read`, so the step could not succeed and the test's digest-only
   assertions never noticed. Two new tests run a real `file_write` and assert the four things the epic is about — the file

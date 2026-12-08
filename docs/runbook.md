@@ -110,6 +110,9 @@ Four things this repository learned the expensive way, each now with a check beh
   `package-wasi` on `ubuntu-latest` at `c8d162e1`. `wasi/ci/check-recorded-digest.sh v<version>`
     `v1.15.0` is `1917709662a69de7b84791432c8cd322200db4bf348f04cd18910c1b0283e4e5` (1,897,992 B), built by
     `package-wasi` on `ubuntu-latest` at `d9dc1593`.
+    `v1.17.0` is `7eac2eaf1a8a9bfb10f4429f3221813c4a6b11adb2c094bb6f7abcf1be463dba` (1,908,177 B), built by
+    `package-wasi` on `ubuntu-latest` at `ef532562` — recorded after the tag, because the number did not exist before it
+    (#1702).
   compares every digest these docs record for that tag with the page and fails naming both.
 
   **A digest is a function of the commit, the platform and the toolchain — and a number measured
