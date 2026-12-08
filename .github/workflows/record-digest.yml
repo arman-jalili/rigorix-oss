@@ -54,13 +54,17 @@ jobs:
         id: record
         run: |
           set -euo pipefail
-          bash wasi/ci/record-digest.sh "${{ inputs.version }}" --platform "${{ runner.os }}-latest"
+          # `ubuntu-latest` literally, not `${{ runner.os }}-latest`: runner.os is `Linux`, and the artifact
+          # is reproducible per *host label*, so the derived value `Linux-latest` is a different platform as
+          # far as the recorder is concerned and it refuses it (measured, run 48127918014 — the refusal is
+          # the script working, and it is why this line names the label the release runs on).
+          bash wasi/ci/record-digest.sh "${{ inputs.version }}" --platform ubuntu-latest
           echo "line<<EOF" >> "$GITHUB_OUTPUT"
           git diff --stat -- CHANGELOG.md >> "$GITHUB_OUTPUT"
           echo "EOF" >> "$GITHUB_OUTPUT"
 
       - name: 🧾 Verify the recorded number against a fresh build
-        run: bash wasi/ci/record-digest.sh --verify "${{ inputs.version }}" --platform "${{ runner.os }}-latest"
+        run: bash wasi/ci/record-digest.sh --verify "${{ inputs.version }}" --platform ubuntu-latest
 
       - name: 📝 Open the pull request that lands the line
         env:
