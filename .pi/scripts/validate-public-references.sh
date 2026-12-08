@@ -71,7 +71,18 @@ if [ "$MODE" = "self-test" ]; then
   trap "find '$scratch' -type f -delete 2>/dev/null; find '$scratch' -depth -type d -exec rmdir {} + 2>/dev/null || true" EXIT
   mkdir -p "$scratch/workflows" "$scratch/docs"
 
-  cp "$ROOT/.pi/public-repositories.tsv" "$scratch/registry.tsv"
+  registry() {  # registry <body> — the rows a case's text is judged against
+    # `%b`: the body is written with \t between columns, and a %s would keep the two characters.
+    printf '%b\n' "$1" > "$scratch/registry.tsv"
+  }
+  # The default rows an accept case writes about. Every accept case references all five, because the
+  # unreferenced rule is part of the same guard: a case that seeded rows it did not use would be
+  # refused by the rule rather than by the property it is there to test.
+  registry 'rigorix-engine\tartifact\tpublished to crates.io
+rigorix-sdk\tartifact\tpublished to npm
+rigorix-oss\trepository\t`gh repo view arman-jalili/rigorix-oss --json visibility` → PUBLIC
+conference-demo\trepository\t`gh repo view arman-jalili/conference-demo --json visibility` → PUBLIC
+rigorix-hook-*\tidentifier\ta hook program name, not a repository' 
 
   # Each case writes the whole tree it wants read: one workflow, one document.
   plant() {  # plant <workflow-body> <doc-body>
@@ -138,16 +149,60 @@ if [ "$MODE" = "self-test" ]; then
     'jobs:
   probe:
     steps:
-      - run: git clone https://github.com/arman-jalili/rigorix-sdk.git' ''
+      - run: git clone https://github.com/arman-jalili/rigorix-sdk.git' \
+    'Public because `rigorix-oss` is; `rigorix-engine`, `conference-demo` and `rigorix-hook-validate-path`
+are named here so no seeded row is left unreferenced.'
 
   # A crate is not a repository: the names differ by kind, not by trust.
-  case_ "a published artifact's name passes" pass '' 'The engine crate `rigorix-engine` and the SDK `rigorix-sdk` agree.'
+  case_ "a published artifact's name passes" pass '' 'The engine crate `rigorix-engine` and the SDK `rigorix-sdk` agree, in
+`rigorix-oss`, beside `conference-demo` and the hook `rigorix-hook-validate-path`.'
   # A glob row covers a fixture family, so a new fixture in that family does not need a row.
-  case_ "a token matching a registered glob passes" pass '' 'The hook `rigorix-hook-validate-path` runs first.'
+  case_ "a token matching a registered glob passes" pass '' 'The hook `rigorix-hook-validate-path` runs first, in `rigorix-oss`,
+beside `rigorix-engine`, `rigorix-sdk` and `conference-demo`.'
   # The shape is the organisation's, so a *published-looking* unknown name still fails.
-  case_ "a published demo repository ('conference-demo') passes" pass '' 'See `conference-demo` for the sequence policy.'
+  case_ "a published demo repository ('conference-demo') passes" pass '' 'See `conference-demo` for the sequence policy, in `rigorix-oss`,
+with `rigorix-engine`, `rigorix-sdk` and `rigorix-hook-validate-path` named beside it.'
   case_ "an unknown demo-shaped name is refused" fail '' 'Measured on `nobody-demo` after `reset-demo.sh`.'
   case_ "an unknown rigorix-shaped name is refused" fail '' 'The `rigorix-someone-elses-repo` helper does nothing.'
+
+  # Unreferenced: a row the prose does not use is a failure, not a licence. The doc references one of
+  # the two rows, so the refusal is about the missing reference and not about the row existing.
+  plant '' 'The hook `rigorix-hook-validate-path` runs first.'
+  registry 'rigorix-hook-validate-path\tidentifier\ta hook program name, not a repository
+rigorix-unreferenced-probe\tidentifier\ta name nothing in this tree writes'
+  set +e
+  out=$(run 2>&1)
+  status=$?
+  set -e
+  if [ "$status" -eq 1 ] && printf '%s' "$out" | grep -q 'rigorix-unreferenced-probe'; then
+    echo "  ✓ a registered name nothing references is refused, and is named"
+    REFUSED=$((REFUSED + 1))
+  else
+    echo "✗ self-test: an unreferenced registry row passed (status $status)" >&2
+    printf '%s\n' "$out" >&2
+    exit 1
+  fi
+  # And the refusal names both remedies (#1703): a reader must not have to infer that rewording is
+  # one of the two ways out.
+  plant '' 'The `rigorix-someone-elses-repo` helper does nothing.'
+  set +e
+  out=$(run 2>&1)
+  status=$?
+  set -e
+  if [ "$status" -eq 1 ] && printf '%s' "$out" | grep -q 'remedy 1' \
+      && printf '%s' "$out" | grep -q 'remedy 2'; then
+    echo "  ✓ the refusal names both remedies, as remedies"
+    REFUSED=$((REFUSED + 1))
+  else
+    echo "✗ self-test: the refusal did not name both remedies (status $status)" >&2
+    printf '%s\n' "$out" >&2
+    exit 1
+  fi
+  registry 'rigorix-engine\tartifact\tpublished to crates.io
+rigorix-sdk\tartifact\tpublished to npm
+rigorix-oss\trepository\t`gh repo view arman-jalili/rigorix-oss --json visibility` → PUBLIC
+conference-demo\trepository\t`gh repo view arman-jalili/conference-demo --json visibility` → PUBLIC
+rigorix-hook-*\tidentifier\ta hook program name, not a repository'
 
   # Malformed registry: a repository row with no measured evidence is a row typed from memory.
   printf 'rigorix-oss\trepository\tit is public, I checked\n' > "$scratch/registry.tsv"
@@ -326,15 +381,43 @@ if MODE == "report":
             print(f"    {path}:{lineno}  {token}")
     sys.exit(0)
 
+# A registry row that no governed text references is a claim nobody reads: it licenses a name that
+# has left the prose, and it makes the allowlist look wider than the tree. Both directions of the
+# registry are failures — unregistered (the name is used, it is not allowed) and unreferenced (the
+# name is allowed, it is not used). A glob row is referenced when a token matches it.
+def is_referenced(name):
+    if name in seen_tokens:
+        return True
+    if "*" in name or "?" in name or "[" in name:
+        return any(fnmatch.fnmatchcase(tok, name) for tok in seen_tokens)
+    return False
+
+unreferenced = [(name, kind) for name, kind, _ in rows if not is_referenced(name)]
+
 if violations:
     print(f"{RED}❌ {len(violations)} name(s) in this tree are not registered as public{RESET}",
           file=sys.stderr)
     for path, lineno, token in violations:
         print(f"   {path}:{lineno}: {token}", file=sys.stderr)
-    print(f"{DIM}   a name that is not on the allowlist is not published. Either say what it is —"
-          f" the artifact `…`, the enterprise deployment, a private downstream workstream — or"
-          f" record it in {os.path.relpath(REGISTRY, ROOT)} with its kind and the command that"
-          f" showed it is public{RESET}", file=sys.stderr)
+    # Both remedies, named as remedies. #1703: the earlier sentence named them in one breath, and a
+    # reader cleared a red by rewording prose without knowing that was allowed — the message is the
+    # only documentation of a guard whose rule is a registry file.
+    print(f"{DIM}   remedy 1 — say what it is, and keep the name out of the sentence: \"the artifact `…`\","
+          f" \"the enterprise deployment\", \"a private downstream workstream\" are not names, and"
+          f" nothing has to be registered for them.{RESET}", file=sys.stderr)
+    print(f"{DIM}   remedy 2 — or register it in {os.path.relpath(REGISTRY, ROOT)}, with its kind and the"
+          f" command that showed it is public. A registration is a claim; the command is its evidence.{RESET}",
+          file=sys.stderr)
+    sys.exit(1)
+
+if unreferenced:
+    print(f"{RED}❌ {len(unreferenced)} registered name(s) are used nowhere in governed text{RESET}",
+          file=sys.stderr)
+    for name, kind in unreferenced:
+        print(f"   {name} — registered as {kind}, with no reference in this tree", file=sys.stderr)
+    print(f"{DIM}   a row nobody uses is a row nobody checked: it licenses a name that has left the prose"
+          f" and makes the allowlist look wider than the tree.{RESET}", file=sys.stderr)
+    print(f"{DIM}   remove the row, or use the name where it belongs.{RESET}", file=sys.stderr)
     sys.exit(1)
 
 print(f"{GREEN}✅ public references: every one of {len(seen_tokens)} registered name(s) in governed "
