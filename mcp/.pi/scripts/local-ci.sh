@@ -192,7 +192,13 @@ gate_owns_the_suite() {  # reads SCHEDULED, so it is called after the schedule i
 # `strip_ansi` is defined here rather than beside `first_failures` because `json_str` uses it and the
 # self-test exercises `emit_verdict` before that point in the file — a helper defined after its first
 # caller works in a run and fails in the test, which is the worse of the two orderings.
-strip_ansi() { printf '%s' "${1//$'\033'\[[0-9;]*m/}"; }
+strip_ansi() {  # $1 raw → the same text without ANSI colour sequences
+    # Not `${1//$'\033'\[[0-9;]*m/}`: on bash 3.2 that substitution runs *through* a multibyte character and
+    # takes it with the escape (measured: `ESC[0;31m❌ESC[0m [cargo-diagnostics]` came back as
+    # `   [cargo-diagnostics]`, so the marker #1709 is about was the one thing it removed). sed strips the
+    # sequence and leaves the character that followed it.
+    printf '%s' "$1" | sed "s/$(printf '\033')\[[0-9;]*m//g"
+}
 
 json_str() {  # $1 raw → a quoted JSON string
     local v
@@ -205,13 +211,50 @@ json_str() {  # $1 raw → a quoted JSON string
     printf '"%s"' "$v"
 }
 
+# What a row is evidence of: the first line that states a reason, the line the step wrote first, and the
+# last five lines of the step's own slice of the stage transcript. `${STEP_FAIL_RE}` is the vocabulary a
+# failing tool uses; a line matching none of it leaves `first_line` as the raw first line rather than
+# inventing one.
+STEP_FAIL_RE='❌|FAIL|error:|panicked at|not ok'
+step_evidence() {  # $1 log, $2 the step's first line number, $3 label → reason<TAB>raw<TAB>[last five]
+    local log="$1" from="$2" label="$3" raw hit lines l
+    raw="$(sed -n "${from}p" "$log" 2>/dev/null | tr -d '\r' | head -c 200)"
+    [[ -n "$raw" ]] || raw="$label"
+    hit="$(sed -n "${from},\$p" "$log" 2>/dev/null | grep -E -m1 "$STEP_FAIL_RE" || true)"
+    hit="$(strip_ansi "$hit" | tr -d '\r' | head -c 200)"
+    [[ -n "$hit" ]] || hit="$raw"
+    lines="$(sed -n "${from},\$p" "$log" 2>/dev/null | tail -n 5 | while IFS= read -r l; do
+        printf '%s,' "$(json_str "$(printf '%s' "$l" | tr -d '\r')")"
+    done)"
+    printf '%s\t%s\t[%s]' "$hit" "$raw" "${lines%,}"
+}
+
 verdict_steps_json() {  # → `{...},{...}` for every recorded row, one per stage, in the table's order
-    local key status name secs detail first out="" sep="" n=0
-    for key in "${STAGE_ORDER[@]}"; do
+    local key status name secs detail first raw last line out="" sep="" n=0
+    # `total` is not a stage: it is the sum of the stage bands, and its row exists only to make the
+    # count and the rows agree.
+    for key in "${STAGE_ORDER[@]}" total; do
         [[ -f "${RESULTS_DIR:-}/$key.tsv" ]] || continue
-        while IFS=$'\t' read -r status name secs detail first; do
+        while :; do
+            # Split by hand, not with `IFS=$'\t' read`: a tab is IFS *whitespace*, so bash collapses an
+            # empty field and every column after it shifts left. Measured with the first version of this
+            # emitter — `PASS\tlabel\t3\t\tfirst\tfirst\t[]` read back as detail=first, raw=[] — so
+            # every PASS row reported its raw first line as the literal `[]`.
+            IFS= read -r line || break
+            status="${line%%$'\t'*}"; line="${line#*$'\t'}"
+            name="${line%%$'\t'*}"; line="${line#*$'\t'}"
+            secs="${line%%$'\t'*}"; line="${line#*$'\t'}"
+            detail="${line%%$'\t'*}"; line="${line#*$'\t'}"
+            first="${line%%$'\t'*}"; line="${line#*$'\t'}"
+            # A row written before #1709 has five columns; the tail degrades instead of pretending the
+            # fifth column is a list.
+            if [[ "$line" == *$'\t'* ]]; then
+                raw="${line%%$'\t'*}"; last="${line#*$'\t'}"
+            else
+                raw="$line"; last=""
+            fi
             [[ -n "${status:-}" ]] || continue
-            out+="${sep}{\"stage\":$(json_str "$key"),\"name\":$(json_str "$name"),\"status\":$(json_str "$status"),\"seconds\":${secs:-0},\"first_line\":$(json_str "${first:-$detail}")}"
+            out+="${sep}{\"stage\":$(json_str "$key"),\"name\":$(json_str "$name"),\"status\":$(json_str "$status"),\"seconds\":${secs:-0},\"first_line\":$(json_str "${first:-$detail}"),\"raw_first_line\":$(json_str "${raw:-${first:-$detail}}"),\"last_lines\":${last:-[]}}"
             sep=","
             n=$((n + 1))
         done < "$RESULTS_DIR/$key.tsv"
@@ -280,6 +323,16 @@ if "steps" in doc:
                     bad.append("step %d has no %r" % (i, key))
             if step.get("status") not in ("PASS", "FAIL", "SKIP", "NOT_JUDGED"):
                 bad.append("step %d carries status %r, which the gate never writes" % (i, step.get("status")))
+            # The two facts #1709 added are checked only where they exist: a document written before
+            # them is still a document, and refusing it would erase the evidence it does carry.
+            if "raw_first_line" in step and not isinstance(step["raw_first_line"], str):
+                bad.append("step %d carries raw_first_line %r, which is not a string" % (i, step["raw_first_line"]))
+            if "last_lines" in step:
+                ll = step["last_lines"]
+                if not isinstance(ll, list) or any(not isinstance(x, str) for x in ll):
+                    bad.append("step %d carries last_lines that are not a list of strings" % i)
+                elif step.get("status") == "FAIL" and "raw_first_line" in step and not ll:
+                    bad.append("step %d failed and carries no last_lines" % i)
         held = sum(1 for s in steps if isinstance(s, dict) and s.get("status") == "NOT_JUDGED")
         if "not_judged" in doc and held != doc["not_judged"]:
             bad.append("`not_judged` is %s and the steps carry %d NOT_JUDGED row(s)" % (doc["not_judged"], held))
@@ -399,7 +452,8 @@ usage() {
     echo "          The object is also written to .pi/.local-ci-runs/<utc>-<head>.json (#1679)." >&2
     echo "  --verdict[=<head>]  re-read a stored verdict instead of running (exit 3 if none stored)" >&2
     echo "  --verdict-check <path>   check a stored document: commit resolves, tree is that commit's" >&2
-    echo "                           tree object, every row carries name/status/seconds/first_line (#1695)" >&2
+    echo "                           tree object, every row carries name/status/seconds/first_line (#1695)," >&2
+    echo "                           and raw_first_line + last_lines (a failed row's evidence, #1709)" >&2
     echo "  --verdict-migrate <path> write the corrected object for a document written before #1695;" >&2
     echo "                           a document that already passes is refused unless --force (#1705)" >&2
     echo "  --print                  with --verdict-migrate: print only, and say on stderr that nothing" >&2
@@ -995,6 +1049,29 @@ if [[ "$SELF_TEST" == "true" ]]; then
         "$(grep -c 'verdict written to' "$tmp/emit.err")" "1"
     check "AC1: stdout still ends with one line of JSON, so --json | tail -1 works" \
         "$(printf '%s' "$written" | python3 -c 'import json,sys; print(json.load(sys.stdin)["verdict"])')" "passed"
+    # ── the stripper leaves what the escape was colouring (#1709) ──
+    # The first version of the evidence extractor shipped this bug: `❌` is three bytes and bash 3.2's
+    # substitution ate it along with the sequence, so every row named as evidence the marker was missing.
+    check "strip_ansi removes the colour and keeps the marker it coloured" \
+        "$(strip_ansi "$(printf '\033[0;31m❌\033[0m [cargo-diagnostics]')")" "❌ [cargo-diagnostics]"
+
+    # ── a FAIL row's first line is evidence (#1709) ──
+    # The transcript below is the shape the guards stage actually writes: a header first, the reason
+    # later. `first_line` used to be the header, so a red could name its stage and not its guard.
+    printf '%s\n' '── gating guards (ci audit job) ──' '  ok  validate-docs.sh' \
+        '❌ [source-reachability] .pi/scripts/validate-source-reachability.sh — engine/src/zzq1709.rs' \
+        '  tail one' '  tail two' > "$tmp/step.log"
+    ev="$(step_evidence "$tmp/step.log" 1 "the label")"
+    check "AC1: a failed row's first line is the line that states the reason" \
+        "$(printf '%s' "$ev" | cut -f1)" "❌ [source-reachability] .pi/scripts/validate-source-reachability.sh — engine/src/zzq1709.rs"
+    contains "AC1: the raw first line is kept beside it" "$(printf '%s' "$ev" | cut -f2)" "── gating guards (ci audit job) ──"
+    check "AC2: a failed row carries the last five lines, as a JSON list of strings" \
+        "$(printf '%s' "$ev" | cut -f3- | python3 -c 'import json,sys;d=json.load(sys.stdin);print(len(d), all(isinstance(x,str) for x in d))')" "5 True"
+    check "AC3: a scan with nothing to report answers with the raw first line, not a blank" \
+        "$(printf '%s\n' 'first' 'nothing to see' 'a2' 'a3' 'a4' 'a5' > "$tmp/clean.log"; step_evidence "$tmp/clean.log" 1 lb | cut -f1)" "first"
+    check "AC3: …and its last lines are still five, so the two fields do not share a code path" \
+        "$(step_evidence "$tmp/clean.log" 1 lb | cut -f3- | python3 -c 'import json,sys;print(len(json.load(sys.stdin)))')" "5"
+
     # Two runs, two files: a second run in the same UTC second must not overwrite the first.
     before="$(ls "$RUNS_DIR" | wc -l | tr -d ' ')"
     # `|| true`: a `failed` verdict returns 1 by design, and `set -e` would read that as the self-test
@@ -1053,6 +1130,25 @@ if [[ "$SELF_TEST" == "true" ]]; then
         "$(verdict_check "$tmp/rows/mutated.json" >/dev/null 2>&1; echo $?)" "1"
     check "the mutation is refused by naming the tree it should carry" \
         "$(verdict_check "$tmp/rows/mutated.json" 2>&1 | grep -c "$(tree_object | cut -c1-12)")" "1"
+    # ── every budget entry is a row, including the total (#1709) ──
+    # The first run that went over the total band on a contended host wrote `not_judged: 5` over four
+    # rows — `total` has no stage file — and the checker refused the document the gate had just written.
+    mkdir -p "$tmp/tot"
+    printf 'NOT_JUDGED\tbudget total\t0\twhy\twhy\twhy\t[]\n' > "$tmp/tot/total.tsv"
+    RESULTS_DIR="$tmp/tot"
+    BUDGET_UNMEASURED=("total: the sum of the stage bands")
+    JSON_VERDICT=true emit_verdict passed 0 >"$tmp/tot/emit3.out" 2>"$tmp/tot/emit3.err" || true
+    BUDGET_UNMEASURED=()
+    RESULTS_DIR="$_saved_results"
+    doc3="$(tail -1 "$tmp/tot/emit3.out")"
+    check "AC4: a total-band row is a row in the document" \
+        "$(printf '%s' "$doc3" | python3 -c 'import json,sys;print([s["stage"] for s in json.load(sys.stdin)["steps"] if s["name"]=="budget total"])')" "['total']"
+    check "AC4: and the count is the rows it can point at" \
+        "$(printf '%s' "$doc3" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(sum(1 for s in d["steps"] if s["status"]=="NOT_JUDGED"), d["not_judged"])')" "1 1"
+    printf '%s' "$doc3" > "$tmp/tot/doc3.json"
+    check "AC4: the checker accepts a document whose total row is a row" \
+        "$(verdict_check "$tmp/tot/doc3.json" >/dev/null 2>&1; echo $?)" "0"
+
     # ── the migration that writes (#1705) ──
     # The old shape: a commit in the `tree` field, no `commit`, no `steps`, and a `not_judged` count with
     # no rows behind it. The migration's claim is not that it ran — it is that the artefact passes
@@ -1246,19 +1342,24 @@ stage_end() {
     ! stage_has_failures "$RESULTS_DIR" "$CUR_STAGE"
 }
 
-record() {  # $1 status, $2 label, $3 seconds, $4 detail, $5 first line of the step's own output
-    printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:-}" "${5:-}" >> "$RESULTS_DIR/$CUR_STAGE.tsv"
+# A row carries the line that says what happened, the line the step wrote first beside it, and — for a
+# row that failed — the last five lines. `first_line` alone named a stage's own header (#1709):
+# `── gating guards (ci audit job) ──` says a guard failed and cannot say which, and recovering it cost
+# a re-run of the whole gate. The raw line is kept rather than replaced: it is what the step printed
+# before anything was understood, and a reader may want it.
+record() {  # $1 status, $2 label, $3 seconds, $4 detail, $5 first line, $6 raw first line, $7 last lines (JSON)
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:-}" "${5:-}" "${6:-${5:-}}" "${7:-[]}" >> "$RESULTS_DIR/$CUR_STAGE.tsv"
 }
-pass() { echo -e "  ${GREEN}✅ PASS${NC} $1"; record PASS "$1" "${STEP_SECONDS:-0}" "" "${STEP_FIRST_LINE:-$1}"; }
+pass() { echo -e "  ${GREEN}✅ PASS${NC} $1"; record PASS "$1" "${STEP_SECONDS:-0}" "" "${STEP_FIRST_LINE:-$1}" "${STEP_RAW_FIRST_LINE:-${STEP_FIRST_LINE:-$1}}" "${STEP_LAST_LINES:-[]}"; }
 fail() {
     echo -e "  ${RED}❌ FAIL${NC} $1"
     [[ -n "${2:-}" ]] && echo "      $2"
-    record FAIL "$1" "${STEP_SECONDS:-0}" "${2:-}" "${STEP_FIRST_LINE:-$1}"
+    record FAIL "$1" "${STEP_SECONDS:-0}" "${2:-}" "${STEP_FIRST_LINE:-$1}" "${STEP_RAW_FIRST_LINE:-${STEP_FIRST_LINE:-$1}}" "${STEP_LAST_LINES:-[]}"
 }
-skip() { echo -e "  ${YELLOW}⏭  SKIP${NC} $1"; record SKIP "$1" 0 "" "$1"; }
+skip() { echo -e "  ${YELLOW}⏭  SKIP${NC} $1"; record SKIP "$1" 0 "" "$1" "$1" "[]"; }
 not_judged() {  # $1 label, $2 why it was not judged — a row the verdict declines to decide
     echo -e "  ${YELLOW}⚠  NOT JUDGED${NC} $1"
-    record NOT_JUDGED "$1" 0 "${2:-}" "${2:-$1}"
+    record NOT_JUDGED "$1" 0 "${2:-}" "${2:-$1}" "${2:-$1}" "[]"
 }
 info() { echo -e "  ${BLUE}ℹ️  ${NC} $1"; }
 header() { echo -e "\n${CYAN}══════════════════════════════════════════════════════════\n  $1\n${CYAN}══════════════════════════════════════════════════════════${NC}"; }
@@ -1308,6 +1409,17 @@ run_step() {
     STEP_SECONDS=$((SECONDS - t0))
     STEP_FIRST_LINE="$(sed -n "${log_from}p" "$log" 2>/dev/null | tr -d '\r' | head -c 200)"
     [[ -n "$STEP_FIRST_LINE" ]] || STEP_FIRST_LINE="$label"
+    STEP_RAW_FIRST_LINE="$STEP_FIRST_LINE"
+    STEP_LAST_LINES="[]"
+    if [[ "$rc" -ne 0 ]]; then
+        # A failed row's evidence is the line that says why, not the line the step happened to print
+        # first (#1709). Both are kept; `last_lines` says where it ended.
+        local ev
+        ev="$(step_evidence "$log" "$log_from" "$label")"
+        STEP_FIRST_LINE="$(printf '%s' "$ev" | cut -f1)"
+        STEP_RAW_FIRST_LINE="$(printf '%s' "$ev" | cut -f2)"
+        STEP_LAST_LINES="$(printf '%s' "$ev" | cut -f3-)"
+    fi
     if [[ "$rc" -eq 0 ]]; then
         pass "$label ($(fmt_dur "$STEP_SECONDS"))"
     else
@@ -1317,6 +1429,10 @@ run_step() {
         fail "$label — $(describe_exit "$rc") ($(fmt_dur "$STEP_SECONDS"))" "$details"
         printf '%s\n' "$out" | tail -15 | sed 's/^/      /'
     fi
+    # Cleared, not left: `pass`/`fail` are also called directly (a check that needs no child), and a
+    # stale echo of the previous step would be attributed to them.
+    STEP_RAW_FIRST_LINE=""
+    STEP_LAST_LINES="[]"
 }
 
 run_cmd() {
@@ -1926,9 +2042,12 @@ fi
 # The rows this verdict declines to decide are steps too (#1695): `not_judged: 1` in the object was a
 # count with no subject. They are recorded on the stage they belong to, so the document can be read row
 # by row, and they are `NOT_JUDGED` rather than `FAIL` because the verdict did not fail them.
+# Every entry gets a row, including `total`, which is the sum of the stages and has no stage file of
+# its own: the first run that went over the total band on a contended host wrote `not_judged: 5` over
+# four rows, so the document the gate had just written was refused by its own checker (#1709).
 for _u in "${BUDGET_UNMEASURED[@]+"${BUDGET_UNMEASURED[@]}"}"; do
     _ukey="${_u%%:*}"
-    if [[ -f "$RESULTS_DIR/$_ukey.tsv" ]] && ! grep -q $'^NOT_JUDGED\tbudget' "$RESULTS_DIR/$_ukey.tsv" 2>/dev/null; then
+    if ! grep -q $'^NOT_JUDGED\tbudget' "$RESULTS_DIR/$_ukey.tsv" 2>/dev/null; then
         CUR_STAGE="$_ukey"
         not_judged "budget $_ukey" "$_u"
     fi
