@@ -59,4 +59,12 @@ jobs:
           # copying the two scripts into that checkout is what makes `build.sh` resolve its ROOT to the
           # tagged tree, which is the only tree whose digest the release published.
           cp wasi/ci/record-digest.sh wasi/ci/build.sh "$RUNNER_TEMP/tagged/wasi/ci/"
-          bash "$RUNNER_TEMP/tagged/wasi/ci/record-digest.sh" --verify 1.17.0 --platform ubuntu-latest
+          # The **built** artifact is the tag's; the **number it is compared with** is this branch's,
+          # because the tag was cut before its number was written down and a document that predates the
+          # recording cannot verify it (#1702). Measured on run 48112699834: the tag's tree built
+          # 7eac2eaf… on this platform and the comparison against its own CHANGELOG reported
+          # "records no digest for 1.17.0 — nothing to compare a build against".
+          bash "$RUNNER_TEMP/tagged/wasi/ci/record-digest.sh" --verify 1.17.0 \
+            --platform ubuntu-latest \
+            --root "$RUNNER_TEMP/tagged" \
+            --changelog "$GITHUB_WORKSPACE/CHANGELOG.md"
