@@ -302,9 +302,11 @@ impl state_svc::StateManagerService for MockStateService {
         // being true; a mock that answers *not found* is the state a fresh process actually has —
         // and the resume path reports it as a named cause (`no workspace root recorded`) rather than
         // panicking, which is the behaviour the real store forces anyway.
-        Err(crate::state_persistence::domain::StateError::StateNotFound {
-            execution_id: "mock-state-service".to_string(),
-        })
+        Err(
+            crate::state_persistence::domain::StateError::StateNotFound {
+                execution_id: "mock-state-service".to_string(),
+            },
+        )
     }
     async fn update_node_state(
         &self,

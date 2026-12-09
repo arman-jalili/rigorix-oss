@@ -316,10 +316,8 @@ impl OrchestratorServiceImpl {
             // reports success while the declared path is absent from the named tree met nothing —
             // #1676's sentence, where a met expectation stood beside an empty observed set and the
             // file was in the process's own directory.
-            let gaps = effects::declared_gaps(
-                std::path::Path::new(repo_root),
-                &step.declared_effects,
-            );
+            let gaps =
+                effects::declared_gaps(std::path::Path::new(repo_root), &step.declared_effects);
             let (met, detail) = if gaps.is_empty() {
                 (met, detail)
             } else {

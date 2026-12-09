@@ -97,7 +97,9 @@ impl Drop for PauseFixture {
 
 /// The governed assembly `run_receipt` builds, with the same eight seams — the pause needs the real
 /// approval gate, which is the one seam a hand-built orchestrator does not have.
-async fn assembly(fixture: &PauseFixture) -> crate::gate::infrastructure::assembly::GovernedAssembly {
+async fn assembly(
+    fixture: &PauseFixture,
+) -> crate::gate::infrastructure::assembly::GovernedAssembly {
     crate::gate::infrastructure::assembly::assemble(
         crate::gate::infrastructure::assembly::GovernedAssemblyConfig {
             workspace: fixture.root.clone(),
@@ -220,10 +222,12 @@ async fn a_paused_run_is_not_sealed_and_its_resume_seals_it() {
         "the fixture must pause, and the record must say so: {:?}",
         paused.record.status
     );
-    let cause = paused
-        .seal
-        .cause()
-        .unwrap_or_else(|| panic!("a paused receipt declares a seal it has not earned: {:?}", paused.seal));
+    let cause = paused.seal.cause().unwrap_or_else(|| {
+        panic!(
+            "a paused receipt declares a seal it has not earned: {:?}",
+            paused.seal
+        )
+    });
     assert_eq!(
         cause.code(),
         "run_not_terminal",
@@ -263,7 +267,11 @@ async fn a_paused_run_is_not_sealed_and_its_resume_seals_it() {
         "one run, one attestation: {:?}",
         files
             .iter()
-            .map(|p| p.file_name().unwrap_or_default().to_string_lossy().to_string())
+            .map(|p| p
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string())
             .collect::<Vec<_>>()
     );
     let store = assembly
@@ -277,11 +285,10 @@ async fn a_paused_run_is_not_sealed_and_its_resume_seals_it() {
     // already there. The run-level facts this test is about are the file count above (one), the digest
     // below (stable), and the absence at the pause.
     let key = "pause-seal-key";
-    let attestation =
-        crate::receipt::verify_attestation(&stored.bytes, key.as_bytes())
-            .expect("the sealed bytes verify")
-            .attestation()
-            .clone();
+    let attestation = crate::receipt::verify_attestation(&stored.bytes, key.as_bytes())
+        .expect("the sealed bytes verify")
+        .attestation()
+        .clone();
     assert_eq!(
         attestation.execution_id(),
         execution_id,
@@ -329,7 +336,11 @@ async fn a_paused_run_is_not_sealed_and_its_resume_seals_it() {
         "a replay of the same run is not a second row: {:?}",
         after
             .iter()
-            .map(|p| p.file_name().unwrap_or_default().to_string_lossy().to_string())
+            .map(|p| p
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string())
             .collect::<Vec<_>>()
     );
     let again = store

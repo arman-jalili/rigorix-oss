@@ -116,19 +116,17 @@ impl OrchestratorServiceImpl {
         .get(execution_id)
         {
             Ok((receipt, digest)) => {
-                let reverified: Result<_, String> =
-                    crate::receipt::workspace_identity(&repo_root)
-                        .map_err(|refusal| refusal.to_string())
-                        .and_then(|workspace| {
-                            crate::receipt::verify(&receipt, &workspace)
-                                .map_err(|refusals| {
-                                    refusals
-                                        .iter()
-                                        .map(std::string::ToString::to_string)
-                                        .collect::<Vec<_>>()
-                                        .join("; ")
-                                })
-                        });
+                let reverified: Result<_, String> = crate::receipt::workspace_identity(&repo_root)
+                    .map_err(|refusal| refusal.to_string())
+                    .and_then(|workspace| {
+                        crate::receipt::verify(&receipt, &workspace).map_err(|refusals| {
+                            refusals
+                                .iter()
+                                .map(std::string::ToString::to_string)
+                                .collect::<Vec<_>>()
+                                .join("; ")
+                        })
+                    });
                 match reverified {
                     Ok(verified) => Some(verified),
                     Err(detail) => {

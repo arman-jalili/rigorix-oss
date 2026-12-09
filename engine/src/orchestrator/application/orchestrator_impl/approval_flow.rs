@@ -131,9 +131,7 @@ impl OrchestratorServiceImpl {
         // which absence it is; a second seal of the same observation is the store's `already_sealed`
         // (D4), not a second row.
         if resumed {
-            let outcome = self
-                .seal_resumed(input.execution_id, paused.as_ref())
-                .await;
+            let outcome = self.seal_resumed(input.execution_id, paused.as_ref()).await;
             match &outcome {
                 crate::receipt::SealOutcome::Sealed { digest } => tracing::info!(
                     execution_id = %input.execution_id,
