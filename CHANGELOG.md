@@ -2,6 +2,11 @@
 
 ## [1.19.0] - 2026-12-08
 
+
+- **`v1.19.0`'s WASI artifact** is `d4fe1e3c28ab88a509156289c1db60956b32ebb7f4c2d023842590e7f9bf65b2` (1908168 bytes), built by `wasi/ci/build.sh` for `wasm32-wasip1`
+  from the tree at `48bd6445`, recorded **before the tag existed** so the release run can verify it (#1702).
+  `wasi/ci/check-recorded-digest.sh v1.19.0` compares this number with the release page's.
+
 **A paused run stops publishing an observation of a run that has not happened, and a refusal says which tree it
 checked.** The first changes *when an attestation exists* — not a computation — so this is a minor; it also adds one
 cause to the engine's seal vocabulary, and a host that matches every `SealFailure` exhaustively will see it at compile
