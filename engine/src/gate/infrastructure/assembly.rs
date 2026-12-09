@@ -401,6 +401,12 @@ pub async fn assemble(config: GovernedAssemblyConfig) -> Result<GovernedAssembly
                 detail: error.to_string(),
             })?,
     ));
+    // #1692 / ADR-029 D6: the factory arms an enforcer with `"."`, because a factory has no run and
+    // therefore no tree. The assembly does: this is the workspace the run names, and every refusal
+    // that has to say which tree it checked reads it here instead of the process's own directory.
+    if let Some(enforcer) = permission_enforcer.as_ref() {
+        enforcer.set_workspace_root(&config.workspace.to_string_lossy());
+    }
     // #1487: the isolation every spawned step runs under. Absent ⇒ the run still starts and each
     // `run_command` step is refused with `sandbox_undeclared`, which is evidence rather than a shell.
     let sandbox: Option<Arc<SandboxDeclaration>> = declaration_for_host(config.host);

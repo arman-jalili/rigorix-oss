@@ -67,6 +67,22 @@ pub trait PermissionEnforcer: Send + Sync {
         context: Option<&PermissionContext>,
     ) -> PermissionOutcome;
 
+    /// The tree this enforcer was armed for (#1692).
+    ///
+    /// The containment check takes its tree as an argument, and the dispatch path was passing the
+    /// literal `"."` — the caller's shell, not the run — so a refusal read
+    /// `path '…' is outside workspace root '.'`: true about a directory nobody named, and useless to
+    /// a host with no shell. The value is on the enforcer already (the R5 shell rule reads it), so the
+    /// argument has a source that cannot disagree with it, and a caller that wants to say which tree
+    /// it checked asks for it rather than inventing one.
+    fn workspace_root(&self) -> String;
+
+    /// Arm the enforcer for a tree (#1692).
+    ///
+    /// Called by the assembly with the run's workspace, because the factory has no workspace to give:
+    /// a factory-made enforcer was built with `"."` and every check that named a tree named that dot.
+    fn set_workspace_root(&self, workspace_root: &str);
+
     /// Bash command classification and permission check.
     ///
     /// Classifies the bash command using `BashClassifier` and gates

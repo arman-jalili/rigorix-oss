@@ -103,7 +103,7 @@ impl ParallelExecutionServiceImpl {
                 let parsed: serde_json::Value =
                     serde_json::from_str(tool_intent).unwrap_or_default();
                 if let Some(path) = parsed["path"].as_str() {
-                    let write_outcome = enforcer.check_file_write(path, ".", None).await;
+                    let write_outcome = enforcer.check_file_write(path, &enforcer.workspace_root(), None).await;
                     if let crate::permission::domain::PermissionOutcome::Denied { reason, .. } =
                         write_outcome
                     {

@@ -34,13 +34,14 @@ pub const SIGNING_KEY_VARIABLE: &str = "RIGORIX_HMAC_KEY";
 
 /// Why a run that declared a receipt produced no seal.
 ///
-/// The three are different facts with different remedies, which is why they are three codes:
+/// The four are different facts with different remedies, which is why they are four codes:
 ///
 /// | code | what happened |
 /// |---|---|
 /// | `signing_key_absent` | the process has no key, so nothing can be signed |
 /// | `sealing_not_wired` | the engine was assembled without a seal (`seal: false`) |
 /// | `seal_failed` | a key was present and the store still refused |
+/// | `run_not_terminal` | the run is not over: a pause for approval is not an observation (#1691) |
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cause", rename_all = "snake_case")]
 pub enum SealFailure {
@@ -72,6 +73,22 @@ pub enum SealFailure {
         /// The store's own words.
         detail: String,
     },
+
+    /// The run has not happened yet, so there is nothing to observe (#1691, ADR-029 D1).
+    ///
+    /// A run paused for human approval is not a finished run: `execute_graph` returned
+    /// `approval_pending: true` with an empty `node_results`, and the record below it is an honest
+    /// `NothingRan`. Sealing there produced a signed, digest-carrying observation of a run that had
+    /// not run — `expectation_met false`, `no result for step 'write'`, `observed_iterations 0` —
+    /// returned by the same door a host uses to learn what a run did. The pause seals nothing, and
+    /// this cause is how the door says which absence it is: *not yet*, rather than *never*.
+    ///
+    /// Separate from [`Self::SealFailed`] because nothing failed: the remedy is to resume, not to fix
+    /// a key, a wiring or a disk.
+    RunNotTerminal {
+        /// The state the run was in, in the engine's own vocabulary.
+        state: String,
+    },
 }
 
 impl SealFailure {
@@ -85,6 +102,7 @@ impl SealFailure {
             Self::SigningKeyAbsent { .. } => "signing_key_absent",
             Self::SealingNotWired { .. } => "sealing_not_wired",
             Self::SealFailed { .. } => "seal_failed",
+            Self::RunNotTerminal { .. } => "run_not_terminal",
         }
     }
 
@@ -93,6 +111,18 @@ impl SealFailure {
     pub fn signing_key_absent() -> Self {
         Self::SigningKeyAbsent {
             variable: SIGNING_KEY_VARIABLE.to_string(),
+        }
+    }
+
+    /// The run is not terminal: a pause for approval seals nothing (#1691).
+    ///
+    /// `state` is the engine's own word for where the run stopped (`PendingApproval`), carried rather
+    /// than spelled into a sentence here, so a new non-terminal state is a value this reports instead
+    /// of a reason nobody wrote.
+    #[must_use]
+    pub fn run_not_terminal(state: impl Into<String>) -> Self {
+        Self::RunNotTerminal {
+            state: state.into(),
         }
     }
 
@@ -140,6 +170,11 @@ impl SealFailure {
             Self::SealFailed { stage, detail } => {
                 format!("the attestation store refused at {stage}: {detail}")
             }
+            Self::RunNotTerminal { state } => format!(
+                "the run is in `{state}` and an attestation observes a run that has happened, so \
+                 nothing is sealed until it reaches a terminal state; a resumed run is sealed by \
+                 its resume (#1691, ADR-029)"
+            ),
         }
     }
 }
@@ -224,26 +259,43 @@ impl SealOutcome {
 mod tests {
     use super::*;
 
-    /// The three causes are three codes, three sentences and one vocabulary — asserted as a property
-    /// of the enum rather than of three call sites, so a fourth cause cannot arrive with a sentence
-    /// and no code.
+    /// The four causes are four codes, four sentences and one vocabulary — asserted as a property of
+    /// the enum rather than of four call sites, so a fifth cause cannot arrive with a sentence and no
+    /// code.
+    ///
+    /// **This test asserted three, and #1691 is why it asserts four.** `RunNotTerminal` is a real
+    /// fourth reason a run that declared a receipt has no seal, and it is not a `SealFailed` with a
+    /// quieter stage: nothing failed, and the remedy (resume) is not the remedy for a key, a wiring
+    /// or a disk. Widening the count is the change; leaving it at three would have made the property
+    /// "the causes I happened to write" instead of "the vocabulary".
     #[test]
-    fn the_three_causes_are_three_codes_and_three_sentences() {
+    fn the_four_causes_are_four_codes_and_four_sentences() {
         let causes = [
             SealFailure::signing_key_absent(),
             SealFailure::sealing_not_wired(),
             SealFailure::seal_failed("write", "No space left on device"),
+            SealFailure::run_not_terminal("PendingApproval"),
         ];
         let codes: std::collections::BTreeSet<&str> =
             causes.iter().map(SealFailure::code).collect();
         let sentences: std::collections::BTreeSet<String> =
             causes.iter().map(SealFailure::sentence).collect();
-        assert_eq!(codes.len(), 3, "three causes, three codes: {codes:?}");
-        assert_eq!(sentences.len(), 3, "three causes, three sentences");
+        assert_eq!(codes.len(), 4, "four causes, four codes: {codes:?}");
+        assert_eq!(sentences.len(), 4, "four causes, four sentences");
         assert_eq!(
             codes.into_iter().collect::<Vec<_>>(),
-            vec!["seal_failed", "sealing_not_wired", "signing_key_absent"],
+            vec![
+                "run_not_terminal",
+                "seal_failed",
+                "sealing_not_wired",
+                "signing_key_absent"
+            ],
             "the codes are the ones the acceptance names"
+        );
+        assert!(
+            causes[3].sentence().contains("PendingApproval"),
+            "a pause names the state it stopped in: {}",
+            causes[3].sentence()
         );
         assert!(
             causes[0].sentence().contains(SIGNING_KEY_VARIABLE),

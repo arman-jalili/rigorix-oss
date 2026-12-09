@@ -310,7 +310,7 @@ async fn spawn_concurrent_node(
             let parsed: serde_json::Value =
                 serde_json::from_str(&node_intent).unwrap_or_default();
             if let Some(path) = parsed["path"].as_str() {
-                let w_outcome = enforcer.check_file_write(path, ".", None).await;
+                let w_outcome = enforcer.check_file_write(path, &enforcer.workspace_root(), None).await;
                 if let crate::permission::domain::PermissionOutcome::Denied { ref reason, .. } =
                     w_outcome
                 {

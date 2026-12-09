@@ -297,7 +297,14 @@ impl state_svc::StateManagerService for MockStateService {
         &self,
         _: state_dto::LoadStateInput,
     ) -> Result<state_dto::LoadStateOutput, crate::state_persistence::domain::StateError> {
-        unimplemented!("MockStateService::load_state not needed by current tests")
+        // #1691: the approval flow reads the paused state to learn the tree the run named, so this is
+        // called on every resume now. A mock that panicked said "no test needed this", which stopped
+        // being true; a mock that answers *not found* is the state a fresh process actually has —
+        // and the resume path reports it as a named cause (`no workspace root recorded`) rather than
+        // panicking, which is the behaviour the real store forces anyway.
+        Err(crate::state_persistence::domain::StateError::StateNotFound {
+            execution_id: "mock-state-service".to_string(),
+        })
     }
     async fn update_node_state(
         &self,
