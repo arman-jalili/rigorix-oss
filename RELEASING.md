@@ -38,6 +38,13 @@ release inherits the same work.
    `ubuntu-latest` for that reason — a number measured elsewhere denotes an artifact nobody
    downloads (#1509).
 
+   **Dispatch it after the last code commit, not before.** The digest is a property of the *tree*: `v1.19.0`'s recorder
+   was dispatched on the notes commit, measured a real artifact, and the two slices that landed afterwards turned out to
+   be inside the portable build — so the recorded number denoted an artifact nobody would download, and the recorder's
+   own second run refused it (`recorded: 038582f0…  built: d4fe1e3c…`). A refusal to overwrite a recorded digest is not
+   an obstacle: withdraw the block and re-record on the tree you are going to tag, because a number measured on a
+   superseded tree is #1509 exactly. Only a `CHANGELOG.md`-only commit is safe after the record.
+
    Why this is a step rather than a line in `release.yml`: the release's last job checks out the
    **tag**, so the digest it verifies must already be inside the tagged tree, and the artifact comes
    from the same run. `v1.17.0` published six crates and its page, and failed on that one row
