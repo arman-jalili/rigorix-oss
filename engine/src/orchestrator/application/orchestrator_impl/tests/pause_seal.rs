@@ -91,7 +91,10 @@ impl PauseFixture {
 
 impl Drop for PauseFixture {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.base);
+        // The fixture's tree is scratch; a failed cleanup must not fail the test that measured.
+        if let Err(error) = std::fs::remove_dir_all(&self.base) {
+            eprintln!("fixture cleanup left {}: {error}", self.base.display());
+        }
     }
 }
 
@@ -319,7 +322,9 @@ async fn a_paused_run_is_not_sealed_and_its_resume_seals_it() {
     );
 
     // ── 4. A second approval is not a second record (D4) ──
-    let _ = assembly
+    // The second approval is refused before it can resume (GAP-H-07: the node is already approved), so
+    // this asserts the *state* — one file, one digest — rather than the second call's return value.
+    let replay = assembly
         .orchestrator
         .approve_execution(ApproveExecutionInput {
             execution_id,
@@ -329,6 +334,10 @@ async fn a_paused_run_is_not_sealed_and_its_resume_seals_it() {
             token_claims_ref: None,
         })
         .await;
+    assert!(
+        replay.is_err() || !replay.expect("checked").resumed,
+        "an approval for a step already approved does not resume the run a second time"
+    );
     let after = fixture.attestation_files();
     assert_eq!(
         after.len(),
