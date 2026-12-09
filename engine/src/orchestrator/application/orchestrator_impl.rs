@@ -59,6 +59,7 @@ mod helpers;
 mod policy_pipeline;
 
 mod approval_flow;
+mod resume_seal;
 
 pub struct OrchestratorServiceImpl {
     config: OrchestratorConfig,
@@ -182,24 +183,37 @@ impl OrchestratorServiceImpl {
     /// receipt's step ids are matched to node names, so a receipt whose ids do not match its steps'
     /// names produces observations that say so (`expectation_met: false`, detail naming the missing
     /// result) instead of silently reporting success.
+    ///
+    /// The four inputs are the four things a seal is *about* rather than the door it came through:
+    /// the tree the run named, the identity, the declaration it answers, and what each step did. The
+    /// fresh path reads them from a `RunFromTemplateInput` and a record; the resume path (#1691) reads
+    /// them from the paused state, the receipt store and the resumed node states. Both must produce
+    /// the same record or the reader is told two things about one run.
+    #[allow(clippy::too_many_arguments)]
     fn seal_attestation(
         &self,
-        input: &RunFromTemplateInput,
+        repo_root: &str,
+        identity: Option<&str>,
         verified: Option<&crate::receipt::VerifiedReceipt>,
-        record: &ExecutionRecord,
-        observations: Option<&effects::Observations>,
+        outcomes: &[effects::StepOutcome<'_>],
+        observed_tokens: u64,
+        observation: effects::EffectObservation<'_>,
     ) -> crate::receipt::SealOutcome {
         let Some(verified) = verified else {
             // The run declared no receipt: there is nothing to answer, and nothing to explain.
             return crate::receipt::SealOutcome::NotDeclared;
         };
+        // The record's own execution: the declaration's, which is what every downstream artifact pins
+        // (`refuse_foreign_execution` refuses a receipt for another run before this point).
+        let execution_id = verified.receipt().execution_id;
+
         // ── The cause is decided before the store exists (#1675) ──
         // Both of these are knowable here, and deciding them here means a switched-off seal cannot
         // leave a directory behind and an absent key cannot reach `put` to be refused as unsigned.
         if self.seal_mode == SealMode::Disabled {
             let cause = crate::receipt::SealFailure::sealing_not_wired();
             tracing::error!(
-                execution_id = %record.execution_id,
+                execution_id = %execution_id,
                 cause = cause.code(),
                 "attestation not sealed: {cause}"
             );
@@ -208,7 +222,7 @@ impl OrchestratorServiceImpl {
         if self.attestation_key.is_none() {
             let cause = crate::receipt::SealFailure::signing_key_absent();
             tracing::error!(
-                execution_id = %record.execution_id,
+                execution_id = %execution_id,
                 cause = cause.code(),
                 "attestation not sealed: {cause}"
             );
@@ -218,44 +232,34 @@ impl OrchestratorServiceImpl {
 
         // The run-level set is what settles a dispute, so it is passed whatever else is available;
         // the per-step sets are used only where the recorder found the step's window disjoint.
-        let digests: std::collections::BTreeMap<&str, &str> = observations
-            .map(|o| {
-                o.run
-                    .iter()
-                    .map(|e| (e.path.as_str(), e.content_digest.as_str()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let run_set = observation.run_set();
+        let digests: std::collections::BTreeMap<&str, &str> = run_set
+            .iter()
+            .map(|e| (e.path.as_str(), e.content_digest.as_str()))
+            .collect();
         let observed_for = |step_id: &str| -> Vec<crate::receipt::ObservedEffect> {
-            observations
-                .and_then(|o| o.per_step.get(step_id))
-                .map(|step| {
-                    step.paths
-                        .iter()
-                        .map(|path| crate::receipt::ObservedEffect {
-                            path: path.clone(),
-                            content_digest: digests
-                                .get(path.as_str())
-                                .copied()
-                                .unwrap_or_default()
-                                .to_string(),
-                        })
-                        .collect()
+            observation
+                .per_step(step_id)
+                .iter()
+                .map(|path| crate::receipt::ObservedEffect {
+                    path: path.clone(),
+                    content_digest: digests
+                        .get(path.as_str())
+                        .copied()
+                        .unwrap_or_default()
+                        .to_string(),
                 })
-                .unwrap_or_default()
+                .collect()
         };
 
         let mut builder = crate::receipt::AttestationBuilder::from_verified(verified);
         for step in &receipt.steps {
-            let observed = record
-                .task_results
-                .iter()
-                .find(|tr| tr.node_name == step.id);
+            let observed = outcomes.iter().find(|o| o.name == step.id);
             let (met, detail) = match observed {
                 None => (false, Some(format!("no result for step '{}'", step.id))),
-                Some(tr) => match tr.status {
+                Some(o) => match o.status {
                     TaskStatus::Success => (true, None),
-                    TaskStatus::Failure => (false, tr.error.clone()),
+                    TaskStatus::Failure => (false, o.error.map(str::to_string)),
                     // A step that did not run met nothing. The three remaining outcomes are named
                     // rather than caught by a wildcard, so a new one is a compile error here instead
                     // of silently reading as "expectation met".
@@ -265,10 +269,7 @@ impl OrchestratorServiceImpl {
                 },
             };
             let observed_effects = observed_for(&step.id);
-            let shared = observations
-                .and_then(|o| o.per_step.get(&step.id))
-                .map(|o| o.concurrent_with.clone())
-                .unwrap_or_default();
+            let shared = observation.concurrent_with(&step.id);
 
             // Three things can make a step's expectation "not met", and the detail says which: the
             // step did not run, its window was shared with another step (so the set is a union and a
@@ -315,16 +316,14 @@ impl OrchestratorServiceImpl {
             // reports success while the declared path is absent from the named tree met nothing —
             // #1676's sentence, where a met expectation stood beside an empty observed set and the
             // file was in the process's own directory.
-            let gaps = effects::declared_gaps(
-                std::path::Path::new(&input.repo_root),
-                &step.declared_effects,
-            );
+            let gaps =
+                effects::declared_gaps(std::path::Path::new(repo_root), &step.declared_effects);
             let (met, detail) = if gaps.is_empty() {
                 (met, detail)
             } else {
                 let sentence = gaps
                     .iter()
-                    .map(|gap| gap.sentence(std::path::Path::new(&input.repo_root)))
+                    .map(|gap| gap.sentence(std::path::Path::new(repo_root)))
                     .collect::<Vec<_>>()
                     .join("; ");
                 (
@@ -336,6 +335,19 @@ impl OrchestratorServiceImpl {
                 )
             };
 
+            // ── A set nobody observed says so (#1691, ADR-029 D2) ──
+            // A met claim beside an empty effect set is #1676's shape, and it has two honest forms:
+            // the recorder saw nothing, or there was no recorder. The second is the resume path's,
+            // and a reader that compared this record with a fresh run's would otherwise be told the
+            // run wrote nothing. The sentence names which of the two it is.
+            let detail = match observation.reason() {
+                None => detail,
+                Some(reason) => Some(match detail {
+                    Some(reason_already_there) => format!("{reason_already_there}; {reason}"),
+                    None => reason.to_string(),
+                }),
+            };
+
             builder.observe_step(crate::receipt::ObservedStep {
                 step_id: step.id.clone(),
                 observed_effects,
@@ -343,7 +355,7 @@ impl OrchestratorServiceImpl {
                 expectation_detail: detail,
             });
         }
-        builder.identity(input.identity.as_ref().map(|i| i.subject.clone()));
+        builder.identity(identity.map(str::to_string));
 
         // The run-level finding: paths this run changed that no step of the declaration named. Named
         // here rather than per step because on a frontier the engine can say *that* a path was
@@ -353,29 +365,22 @@ impl OrchestratorServiceImpl {
             .iter()
             .flat_map(|s| s.declared_effects.paths.iter().map(String::as_str))
             .collect();
-        let undeclared: Vec<String> = observations
-            .map(|o| {
-                o.run
-                    .iter()
-                    .map(|e| e.path.clone())
-                    .filter(|path| !declared.contains(path.as_str()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        builder.observe_run(
-            observations.map(|o| o.run.clone()).unwrap_or_default(),
-            undeclared,
-        );
+        let undeclared: Vec<String> = run_set
+            .iter()
+            .map(|e| e.path.clone())
+            .filter(|path| !declared.contains(path.as_str()))
+            .collect();
+        builder.observe_run(run_set, undeclared);
         let attestation = builder.build(
-            u32::try_from(record.task_results.len()).unwrap_or(u32::MAX),
-            u64::from(record.planning.total_tokens),
+            u32::try_from(outcomes.len()).unwrap_or(u32::MAX),
+            observed_tokens,
         );
 
         let mut attestation = attestation;
-        let state_dir = self.sealed_state_dir(&input.repo_root);
+        let state_dir = self.sealed_state_dir(repo_root);
         let store = crate::receipt::infrastructure::FileAttestationStore::new(
             state_dir,
-            &input.repo_root,
+            repo_root,
             self.attestation_key.clone(),
         );
         match store.put(&mut attestation) {
@@ -383,7 +388,7 @@ impl OrchestratorServiceImpl {
                 // `already_sealed` is the idempotent case: the same observation for the same
                 // execution produced the same record, and writing it again would be a copy.
                 tracing::info!(
-                    execution_id = %record.execution_id,
+                    execution_id = %execution_id,
                     %stored.digest,
                     path = %stored.path.display(),
                     receipt_digest = %verified.digest(),
@@ -398,7 +403,7 @@ impl OrchestratorServiceImpl {
                 // that never reads a log still learns which of the three conditions it is.
                 let cause = Self::seal_failure(&error);
                 tracing::error!(
-                    execution_id = %record.execution_id,
+                    execution_id = %execution_id,
                     cause = cause.code(),
                     %error,
                     "attestation not sealed: {cause}"
@@ -1643,6 +1648,11 @@ impl OrchestratorService for OrchestratorServiceImpl {
             // in-process from the same input, so nothing reads it back later.
             state.repository = input.repository.clone();
             state.author = input.author.clone();
+            // #1691 / ADR-029 D2: the resume seals the run, and a seal names the tree the run named.
+            // Recorded here — where the run's own input is still in scope — for the same reason the
+            // two fields above are, and for one more: the resume is asked for an execution id and a
+            // step list, so without this the record would have to name the process's directory.
+            state.repo_root = Some(input.repo_root.clone());
             self.state_manager
                 .save_state(state_dto::SaveStateInput { state })
                 .await
@@ -1788,12 +1798,47 @@ impl OrchestratorService for OrchestratorServiceImpl {
             .as_ref()
             .map(|o| o.run.iter().map(|e| e.path.clone()).collect())
             .unwrap_or_default();
-        let seal = self.seal_attestation(
-            &input,
-            verified_receipt.as_ref(),
-            &record,
-            observations.as_ref(),
-        );
+        // ── A run paused for approval is not sealed (#1691, ADR-029 D1) ──
+        // `execute_graph` returned `approval_pending: true` with an empty `node_results`. Sealing
+        // here produced a signed, digest-carrying observation of a run that had not run, returned by
+        // the same door a host uses to learn what a run did. The pause writes nothing and says which
+        // absence it is; the resume seals the run the run actually was (D2).
+        let seal = if approval_pending {
+            let cause = crate::receipt::SealFailure::run_not_terminal(format!(
+                "{:?}",
+                ExecutionStatus::PendingApproval
+            ));
+            tracing::info!(
+                execution_id = %execution_id,
+                cause = cause.code(),
+                "attestation not sealed at the approval pause: {cause}"
+            );
+            crate::receipt::SealOutcome::never_sealed(cause)
+        } else {
+            let outcomes: Vec<effects::StepOutcome<'_>> = record
+                .task_results
+                .iter()
+                .map(|tr| effects::StepOutcome {
+                    name: tr.node_name.as_str(),
+                    status: tr.status,
+                    error: tr.error.as_deref(),
+                })
+                .collect();
+            let observation = match observations.as_ref() {
+                Some(observations) => effects::EffectObservation::Recorded(observations),
+                None => effects::EffectObservation::NotRecorded {
+                    reason: "the run produced no observation: its recorder measured nothing",
+                },
+            };
+            self.seal_attestation(
+                &input.repo_root,
+                input.identity.as_ref().map(|i| i.subject.as_str()),
+                verified_receipt.as_ref(),
+                &outcomes,
+                u64::from(record.planning.total_tokens),
+                observation,
+            )
+        };
 
         // 10. Evidence: built, signed, persisted and delivered — and the run says
         // which of those happened (#1480). The result is consumed, never dropped.

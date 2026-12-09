@@ -405,6 +405,7 @@ impl crate::sequence_policy::application::service::SequencePolicyService for Rec
 mod approval;
 mod dispatch;
 mod nothing_ran;
+mod pause_seal;
 mod plan;
 mod policies;
 mod quality;

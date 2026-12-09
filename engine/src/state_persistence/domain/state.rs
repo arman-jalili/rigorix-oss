@@ -234,6 +234,18 @@ pub struct ExecutionState {
     /// request (#1609). Same provenance rule as `repository`.
     #[serde(default)]
     pub author: Option<String>,
+
+    /// The tree the run named, recorded at an approval pause (#1691, ADR-029 D2).
+    ///
+    /// The resume path is asked for an execution id and a step list: it has no workspace, and the
+    /// seal it owes the run has to name the tree the run was admitted under rather than the
+    /// process's own directory (#1676's sentence, one layer up). Recorded here for the same reason
+    /// `repository` and `author` are — it is a fact about the run, not about whoever resumes it —
+    /// and read back by the resume. Additive and serde-defaulted: absent in state files written
+    /// before this field existed, where `None` means the pause recorded no workspace, which the
+    /// resume reports as a cause rather than inventing a path.
+    #[serde(default)]
+    pub repo_root: Option<String>,
 }
 
 impl ExecutionState {
@@ -254,6 +266,7 @@ impl ExecutionState {
             exec_node_states: None,
             repository: None,
             author: None,
+            repo_root: None,
         }
     }
 

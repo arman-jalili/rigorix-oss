@@ -1,5 +1,35 @@
 ## [Unreleased]
 
+## [1.19.0] - 2026-12-08
+
+
+- **`v1.19.0`'s WASI artifact** is `d4fe1e3c28ab88a509156289c1db60956b32ebb7f4c2d023842590e7f9bf65b2` (1908168 bytes), built by `wasi/ci/build.sh` for `wasm32-wasip1`
+  from the tree at `48bd6445`, recorded **before the tag existed** so the release run can verify it (#1702).
+  `wasi/ci/check-recorded-digest.sh v1.19.0` compares this number with the release page's.
+
+**A paused run stops publishing an observation of a run that has not happened, and a refusal says which tree it
+checked.** The first changes *when an attestation exists* — not a computation — so this is a minor; it also adds one
+cause to the engine's seal vocabulary, and a host that matches every `SealFailure` exhaustively will see it at compile
+time, which is what the missing wildcard is for. A host on `=1.18.0` stays. ADR-029 states the rule; #1691 carries the
+measurement that produced it.
+
+### Changed
+
+- **A run paused for approval is not sealed** (#1691, ADR-029 D1). `run_from_template` sealed on every path, including
+  the approval pause, where `execute_graph` had returned `approval_pending: true` with an empty `node_results` — a
+  signed, digest-carrying observation of a run that had not run, returned by the same door a host uses to learn what a
+  run did (`expectation_met false`, `no result for step 'write'`, `observed_iterations 0`). The pause now writes no
+  attestation, and the door says why instead of handing back a record: `SealOutcome::NeverSealed` with the cause
+  `run_not_terminal`.
+- **The resume seals the run the run actually was** (#1691, ADR-029 D2). `approve_execution` re-derived a status and
+  sealed nothing, so the only record of a completed run was the one that said it never ran. It now seals once, when the
+  resumed run is terminal, from three sources named where they are read: the declaration re-read from the receipt store
+  (`<state dir>/receipts/<execution>`, written before the graph), the record built from the resumed node states, and the
+  observation taken from the tree the run named. The resume path has no effect recorder, so a step's effect set is empty
+  **and the step says why** rather than implying a set nobody observed.
+- **A second seal for the same run writes nothing** (#1691, ADR-029 D4): the store answers `already_sealed` for the same
+  observation and refuses a different body for a sealed digest.
+
 ### Added
 
 - **`validate-release-digest-sections.sh`** (ADR-028, #1714): a release section quotes a digest only in full and only
@@ -10,11 +40,14 @@
 
 ### Fixed
 
+- **A refusal names the tree it checked** (#1692). The file-write enforcer was called with the literal `"."` as the
+  workspace root, so a refusal read `path '…' is outside workspace root '.'` — true, and useless: `'.'` is the process's
+  directory, not the tree the run declared. The enforcer now receives the run's workspace root and the refusal names it.
 - **`check-recorded-digest.sh --pre-tag` asked the wrong section** (#1714). It asked `[Unreleased]`, which was empty
   while the two prefixes sat in `[1.18.0]` — the section that becomes the release. It now asks the pending version's
   section too, read from the workspace manifest or the `engine` member, through the same `scan()` the tag check calls;
-  red on `9fb9001d` naming `CHANGELOG.md:23` and `:24`, green on the fix. The `📝 Documentation` job runs it on every
-  branch that moves the CHANGELOG.
+  red on `9fb9001d` naming `CHANGELOG.md:23` and `:24`, green on the fix. The Documentation job runs it on every branch
+  that moves the CHANGELOG.
 
 ## [1.18.0] - 2026-12-08
 

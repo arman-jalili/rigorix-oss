@@ -358,3 +358,76 @@ fn read_without_following_links(root: &Path, relative: &str) -> std::io::Result<
     }
     std::fs::read(&current)
 }
+
+/// What one step of the declaration did, as the caller measured it (#1691).
+///
+/// The fresh path has task results and the resume path has node states. Both answer the same two
+/// questions — did the step run, and did it succeed — and the seal has to be indifferent to which
+/// door the answer came through, or one run gets two records. So the shape they agree on is this
+/// one, and the seal is written against it.
+pub(super) struct StepOutcome<'a> {
+    /// The step's id, as the declaration spells it.
+    pub name: &'a str,
+    /// What the engine recorded for it.
+    pub status: crate::orchestrator::domain::record::TaskStatus,
+    /// The failure's own words, when there is a failure.
+    pub error: Option<&'a str>,
+}
+
+/// What the seal may say about effects, and — importantly — what it may not (#1691).
+///
+/// A `None` here used to mean two different things: "the recorder measured nothing" and "there was no
+/// recorder". A record cannot tell those apart and a reader cannot ask, so a resumed run would have
+/// shown a met step beside an empty set with nothing to explain it — #1676's shape. The variant names
+/// which it is, and the second carries the sentence the record must repeat.
+pub(super) enum EffectObservation<'a> {
+    /// A recorder measured the run's windows.
+    Recorded(&'a Observations),
+    /// No recorder saw this run: the record carries no effect sets, and says why.
+    NotRecorded {
+        /// The sentence this step's record repeats, so the absence is named where it is read.
+        reason: &'static str,
+    },
+}
+
+impl EffectObservation<'_> {
+    /// The run-level set. Empty when nothing observed it, which the `reason` explains.
+    pub(super) fn run_set(&self) -> Vec<crate::receipt::ObservedEffect> {
+        match self {
+            Self::Recorded(o) => o.run.clone(),
+            Self::NotRecorded { .. } => Vec::new(),
+        }
+    }
+
+    /// The paths attributable to one step.
+    pub(super) fn per_step(&self, step_id: &str) -> Vec<String> {
+        match self {
+            Self::Recorded(o) => o
+                .per_step
+                .get(step_id)
+                .map(|step| step.paths.clone())
+                .unwrap_or_default(),
+            Self::NotRecorded { .. } => Vec::new(),
+        }
+    }
+
+    /// The steps one step's window was shared with, so its set is a union.
+    pub(super) fn concurrent_with(&self, step_id: &str) -> Vec<String> {
+        match self {
+            Self::Recorded(o) => o
+                .per_step
+                .get(step_id)
+                .map(|step| step.concurrent_with.clone())
+                .unwrap_or_default(),
+            Self::NotRecorded { .. } => Vec::new(),
+        }
+    }
+
+    /// Why there is no effect set, when there is none.
+    pub(super) fn reason(&self) -> Option<&'static str> {
+        match self {
+            Self::Recorded(_) => None,
+            Self::NotRecorded { reason } => Some(reason),
+        }
+    }
+}

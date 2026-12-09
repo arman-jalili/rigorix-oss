@@ -9,6 +9,20 @@ impl OrchestratorServiceImpl {
         &self,
         input: ApproveExecutionInput,
     ) -> Result<ApproveExecutionOutput, OrchestratorError> {
+        // 0a. The paused state, read **before** the resume (#1691, ADR-029 D2).
+        // The resume is asked for an execution id and a step list; the tree the run named and the
+        // declaration it was admitted under are facts about the run, so they are read from the state
+        // the pause wrote. Read here rather than after, because a resume rewrites the state it
+        // resumes and the pause's own record is what the seal is about.
+        let paused = self
+            .state_manager
+            .load_state(state_dto::LoadStateInput {
+                execution_id: input.execution_id,
+            })
+            .await
+            .ok()
+            .map(|loaded| loaded.state);
+
         // 0. Approve in the engine session. If the session is not in this
         // process's memory (GAP-3 cross-process resume), hydrate it from the
         // persisted ExecutionState first, then approve. Single approve call:
@@ -106,6 +120,31 @@ impl OrchestratorServiceImpl {
                 })
                 .await
                 .is_ok();
+        }
+
+        // 2. Seal the run the resume produced (#1691, ADR-029 D2).
+        //
+        // The pause wrote no attestation (D1), so before this the only record of a completed run was
+        // the one that said it never ran. Sealing here is not a second opinion about the pause: it is
+        // the first record of a run that has now happened, made of the resumed node states and the
+        // declaration re-read from the store. A resume that is still pending seals nothing and says
+        // which absence it is; a second seal of the same observation is the store's `already_sealed`
+        // (D4), not a second row.
+        if resumed {
+            let outcome = self.seal_resumed(input.execution_id, paused.as_ref()).await;
+            match &outcome {
+                crate::receipt::SealOutcome::Sealed { digest } => tracing::info!(
+                    execution_id = %input.execution_id,
+                    %digest,
+                    "the resumed run was sealed"
+                ),
+                other => tracing::info!(
+                    execution_id = %input.execution_id,
+                    state = other.state(),
+                    cause = other.cause().map(crate::receipt::SealFailure::code).unwrap_or("-"),
+                    "the resumed run was not sealed"
+                ),
+            }
         }
 
         // 3. Sync the orchestrator's current execution status.

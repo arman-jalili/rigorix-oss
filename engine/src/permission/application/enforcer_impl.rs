@@ -352,6 +352,19 @@ impl PermissionEnforcer for PermissionEnforcerImpl {
         }
     }
 
+    fn workspace_root(&self) -> String {
+        self.workspace_root
+            .read()
+            .map(|root| root.clone())
+            .unwrap_or_default()
+    }
+
+    fn set_workspace_root(&self, workspace_root: &str) {
+        if let Ok(mut root) = self.workspace_root.write() {
+            *root = workspace_root.to_string();
+        }
+    }
+
     async fn check_bash(
         &self,
         command: &str,
