@@ -1,8 +1,11 @@
 ## [Unreleased]
 
+## [1.19.1] - 2026-12-28
+[1.19.1]: https://github.com/arman-jalili/rigorix-oss/releases/tag/v1.19.1
+
 ### Fixed
 
-- **`rigorix init`'s scaffold is now the file the runtime loads** (#1720, ADR-030). `rigorix init` writes `.rigorix/rigorix.toml`, but the CLI, engine repository, MCP host and `rigorix doctor` only looked for root `rigorix.toml` or `~/.rigorix/config.toml`, so a fresh repository was configured by a file nothing read. One shared resolver now prefers `.rigorix/rigorix.toml` (walking up from CWD), keeps root `rigorix.toml` as a compatibility fallback only when canonical is absent (never merged), and then falls back to `~/.rigorix/config.toml`. A test runs the built `rigorix init` binary, edits the scaffolded value, and proves `rigorix config validate` applies it from the repository root and a subdirectory; legacy fallback and canonical-wins precedence are covered separately. `.rigorix/harness.toml` remains outside engine configuration.
+- **`rigorix init`'s scaffold is now the file the runtime loads** (#1720, [PR #1721](https://github.com/arman-jalili/rigorix-oss/pull/1721), ADR-030). `rigorix init` writes `.rigorix/rigorix.toml`, but the CLI, engine repository, MCP host and `rigorix doctor` only looked for root `rigorix.toml` or `~/.rigorix/config.toml`, so a fresh repository was configured by a file nothing read. One shared resolver now loads the canonical `.rigorix/rigorix.toml` (walking up from CWD), keeps root `rigorix.toml` as a legacy compatibility fallback only when canonical is absent (never merged), and then falls back to `~/.rigorix/config.toml`. A test runs the built `rigorix init` binary, edits the scaffolded value, and proves `rigorix config validate` applies it from the repository root and a subdirectory; legacy fallback and canonical-wins precedence are covered separately. `.rigorix/harness.toml` remains separate and is never read as engine configuration.
 
 ## [1.19.0] - 2026-12-08
 
