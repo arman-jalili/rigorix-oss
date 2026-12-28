@@ -7,11 +7,11 @@ Blueprint Source: Domain Exploration Session 63c25384
 
 ## Overview
 
-Loads and validates configuration from `rigorix.toml`, environment variables (`RIGORIX__*`), and programmatic defaults with layered merging. Manages all sub-configs: orchestrator, logging, tools (risk), enforcement preset, audit, and LLM provider settings.
+Loads and validates configuration from `.rigorix/rigorix.toml` (legacy compatibility fallback `rigorix.toml`), environment variables (`RIGORIX__*`), and programmatic defaults with layered merging. Manages all sub-configs: orchestrator, logging, tools (risk), enforcement preset, audit, and LLM provider settings.
 
 ## Responsibilities
 
-- Load configuration from `rigorix.toml` in CWD with fallback to `~/.rigorix/config.toml`
+- Load configuration from `.rigorix/rigorix.toml` in the project (walking up from CWD), legacy root `rigorix.toml` only when canonical is absent, then `~/.rigorix/config.toml`
 - Override via environment variables (`RIGORIX__LOGGING__LEVEL=debug`)
 - Support programmatic overrides via builder/CLI flags
 - Validate enforcement config against safety hard-caps
@@ -62,9 +62,14 @@ impl Config {
 **Load order (highest priority wins):**
 1. CLI flags (set programmatically after loading)
 2. Environment variables (`RIGORIX__*`, separator `__`)
-3. `rigorix.toml` in the working directory
-4. `~/.rigorix/config.toml` (fallback)
-5. Compiled-in defaults
+3. `.rigorix/rigorix.toml` in the project (canonical; walks up from CWD)
+4. `rigorix.toml` at the project root (legacy compatibility; only when canonical is absent — never merged with canonical)
+5. `~/.rigorix/config.toml` (user fallback)
+6. Compiled-in defaults
+
+`.rigorix/harness.toml` is a separate product configuration and is never read as
+engine configuration. Path resolution is centralized in
+`configuration::paths` (ADR-030).
 
 ### Secret
 
@@ -118,10 +123,12 @@ Layered merge
 (highest priority wins)"]
     CLI["CLI Flags
 --mode, --verbose"] --> MERGE
-    CWD["rigorix.toml
-(CWD)"] --> MERGE
+    CWD[".rigorix/rigorix.toml
+(canonical)"] --> MERGE
+    LEGACY["rigorix.toml
+(legacy fallback)"] --> MERGE
     HOME["~/.rigorix/config.toml
-(fallback)"] --> MERGE
+(user fallback)"] --> MERGE
     DEFAULTS["Compiled-in
 defaults"] --> MERGE
     
@@ -148,12 +155,12 @@ Secret(api_key) }"]
 ```
 
 **Flow Description:**
-1. Config loads from multiple sources with layered priority (CLI > Env > CWD > Home > Defaults)
+1. Config loads from multiple sources with layered priority (CLI > Env > canonical `.rigorix/rigorix.toml` > legacy `rigorix.toml` > Home > Defaults)
 2. EnforcementConfig validates against absolute safety caps at startup
 3. API keys are wrapped in Secret type with redacted Debug/Display
 4. All sub-configs are accessible from the root Config struct
 
-## Example `rigorix.toml`
+## Example `.rigorix/rigorix.toml`
 
 ```toml
 [orchestrator]
@@ -183,7 +190,7 @@ model = "claude-sonnet-4-6"
 
 ---
 
-Last updated: 2026-06-15
+Last updated: 2026-12-28
 *Module version: 1.0.0*
 
 ---

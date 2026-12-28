@@ -96,7 +96,7 @@ open.
 Every execution runs inside operator-authored risk policy, permission and budget
 boundaries. Budgets are **counted per execution and evaluated before each tool
 call**: a call that would exceed its limit is refused with `budget_exceeded` and
-the tool never runs. Limits come from `[enforcement] preset` in `rigorix.toml`
+the tool never runs. Limits come from `[enforcement] preset` in `.rigorix/rigorix.toml`
 (`default` = 500 tool calls, 3600 s, 100k tokens), and per-tool `max_calls` is
 enforced from the same counters.
 
@@ -374,7 +374,7 @@ See [`mcp/README.md`](mcp/README.md), [`cli/README.md`](cli/README.md) and
 ```bash
 cargo install rigorix-cli
 export ANTHROPIC_API_KEY="sk-ant-..."
-rigorix init                       # scaffold .rigorix/ with a default rigorix.toml
+rigorix init                       # scaffold .rigorix/ with a default .rigorix/rigorix.toml
 rigorix plan "add retry to the payment webhook"   # plan first — review before running
 rigorix run  "add retry to the payment webhook"
 ```

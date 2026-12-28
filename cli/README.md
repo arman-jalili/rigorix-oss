@@ -66,7 +66,7 @@ signed history, not a summary.
 | Command | Description |
 |---|---|
 | `rigorix doctor` | Report which enforcement seams are armed in this repository |
-| `rigorix init` | Scaffold `.rigorix/` with a default `rigorix.toml`, then report the seam inventory |
+| `rigorix init` | Scaffold `.rigorix/` with a default `.rigorix/rigorix.toml`, then report the seam inventory |
 | `rigorix config {init\|show\|validate}` | Manage and validate configuration |
 | `rigorix key [--label NAME]` | Generate the audit signing key (`RIGORIX_HMAC_KEY`) |
 
@@ -106,7 +106,7 @@ succeed — including a projection that failed verification.
 
 | File | Owner | Purpose |
 |---|---|---|
-| `rigorix.toml` | operator | Engine configuration and the audit HMAC key |
+| `.rigorix/rigorix.toml` | operator | Engine configuration and the audit HMAC key (legacy root `rigorix.toml` is still read when canonical is absent) |
 | `models.json` | operator | Model definitions and selection |
 | `policy.toml` | operator | Declarative policy |
 | `permissions.toml` | operator | Path and capability rules |

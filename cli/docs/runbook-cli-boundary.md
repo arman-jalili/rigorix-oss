@@ -3,7 +3,7 @@
 ## Startup Sequence
 
 1. **Tracing Init**: `cli_boundary::tracing::init_tracing()` — reads `RIGORIX_LOG` env var (default: `info`)
-2. **Config Load**: `cli_boundary::config::load_config()` — merges `rigorix.toml` + `RIGORIX_*` env + defaults
+2. **Config Load**: `cli_boundary::config::load_config()` — merges `.rigorix/rigorix.toml` (legacy `rigorix.toml` fallback) + `RIGORIX_*` env + defaults
 3. **Signal Handler**: `cli_boundary::signal::install_signal_handler()` — installs Ctrl+C/SIGTERM handlers
 4. **Parse Args**: `cli_boundary::cli::parse_args()` — resolves `CliCommand` from argv
 5. **Dispatch**: `cli_boundary::dispatch::dispatch()` — routes command to appropriate handler
@@ -23,9 +23,10 @@
 |----------|--------|---------|
 | 1 (highest) | CLI flags | `--max-llm-calls 100` |
 | 2 | Env vars | `RIGORIX_ORCHESTRATOR_MAX_PARALLEL_TASKS=8` |
-| 3 | `rigorix.toml` (CWD) | Project-level config |
-| 4 | `~/.rigorix/config.toml` | User-level config |
-| 5 (lowest) | Engine defaults | Compiled-in defaults |
+| 3 | `.rigorix/rigorix.toml` (project) | Canonical project-level config |
+| 4 | `rigorix.toml` (project root) | Legacy compatibility; only when canonical is absent |
+| 5 | `~/.rigorix/config.toml` | User-level config |
+| 6 (lowest) | Engine defaults | Compiled-in defaults |
 
 ## Common Failure Modes
 

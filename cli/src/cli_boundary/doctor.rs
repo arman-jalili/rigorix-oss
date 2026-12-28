@@ -280,14 +280,19 @@ pub async fn probe(repo_root: &Path) -> DoctorReport {
     let approval_source = "RIGORIX_APPROVAL_BINDING=1 + RIGORIX_HMAC_KEY".to_string();
     let remediation = "arm with RIGORIX_APPROVAL_BINDING=1, then export the key printed by \
                        `rigorix key` as RIGORIX_HMAC_KEY";
-    // The same configured key the composition hands the signer (#1238), so
-    // doctor sees the mismatch the process would refuse to start on.
-    let configured_signing_key = std::fs::read_to_string(repo_root.join("rigorix.toml"))
-        .ok()
-        .and_then(|raw| {
-            toml::from_str::<rigorix_engine::configuration::domain::config::Config>(&raw).ok()
-        })
-        .and_then(|config| config.audit_hmac_key);
+    // The same configured key the composition hands the signer (#1238), and
+    // read through the same resolver as the loader (#1720): canonical
+    // `.rigorix/rigorix.toml`, legacy root `rigorix.toml` fallback.
+    let configured_signing_key = rigorix_engine::configuration::paths::resolve_config_path(
+        repo_root,
+        dirs::home_dir().as_deref(),
+        None,
+    )
+    .and_then(|path| std::fs::read_to_string(path).ok())
+    .and_then(|raw| {
+        toml::from_str::<rigorix_engine::configuration::domain::config::Config>(&raw).ok()
+    })
+    .and_then(|config| config.audit_hmac_key);
     seams.push(
         match rigorix_engine::execution_engine::application::factory::ApprovalBindingSetup::from_env_with_signing_key(
             repo_root,
@@ -638,7 +643,7 @@ pub async fn probe(repo_root: &Path) -> DoctorReport {
         let mut row = SeamReport::armed(
             "budget limits",
             "evaluates each tool call against per-execution limits before it runs",
-            "`[enforcement] preset` in rigorix.toml".to_string(),
+            "`[enforcement] preset` in .rigorix/rigorix.toml".to_string(),
         );
         row.detail = Some(format!(
             "default preset = {} tool calls, {}s, {} tokens per execution; a refused \

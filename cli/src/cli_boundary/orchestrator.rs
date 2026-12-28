@@ -90,7 +90,7 @@ pub struct CliServices {
 /// Map the operator's `[enforcement] preset` to the limits the executor enforces
 /// (#1108).
 ///
-/// `rigorix.toml` names the presets by autonomy intent (`default`, `advanced`,
+/// `.rigorix/rigorix.toml` names the presets by autonomy intent (`default`, `advanced`,
 /// `aggressive`); the enforcer names them by limit profile (`standard`, `strict`,
 /// `maximum`). The mapping is by the documented meaning of each: a more autonomous
 /// envelope is the stricter limit profile, not a looser one.
@@ -625,7 +625,7 @@ pub async fn build_orchestrator_with_budget(
 
 /// Resolve the effective permission mode for tool-execution gating.
 ///
-/// Resolution order: configured value (rigorix.toml / `RIGORIX__PERMISSION_MODE`)
+/// Resolution order: configured value (.rigorix/rigorix.toml / `RIGORIX__PERMISSION_MODE`)
 /// → `RIGORIX_PERMISSION_MODE` env var → `workspace_write` (safe default).
 /// Accepts both `dangerous_full_access` (action.yml spelling) and
 /// `danger_full_access` (engine serde spelling).
@@ -644,7 +644,7 @@ fn resolve_permission_mode(configured: Option<&String>) -> Result<PermissionMode
 
 /// Resolve the HMAC-SHA256 audit signing key.
 ///
-/// Resolution order: configured value (rigorix.toml / `RIGORIX__AUDIT_HMAC_KEY`)
+/// Resolution order: configured value (.rigorix/rigorix.toml / `RIGORIX__AUDIT_HMAC_KEY`)
 /// → `RIGORIX_HMAC_KEY` env var. When `None`, audit envelopes are emitted
 /// unsigned (and `AuditEnvelopeFactory` refuses to verify them).
 fn resolve_hmac_key(configured: Option<&String>) -> Option<String> {

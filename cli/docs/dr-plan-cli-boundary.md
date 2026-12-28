@@ -17,7 +17,7 @@ The CLI has no persistent state to back up. The following are ephemeral:
 
 | Artifact | Location | Backup? |
 |----------|----------|---------|
-| Config file | `rigorix.toml` (user-managed) | User-managed |
+| Config file | `.rigorix/rigorix.toml` (canonical; legacy `rigorix.toml` fallback) | User-managed |
 | API keys | `.rigorix/keys.toml` | User-managed |
 | Templates | `.rigorix/templates/` | User-managed |
 
@@ -34,7 +34,7 @@ cd rigorix
 cargo build --release -p rigorix-cli
 
 # 3. Restore config
-cp /backup/rigorix.toml ./rigorix.toml
+cp /backup/rigorix.toml ./.rigorix/rigorix.toml
 
 # 4. Verify
 ./target/release/rigorix config validate

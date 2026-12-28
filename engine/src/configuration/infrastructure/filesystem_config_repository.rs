@@ -5,8 +5,8 @@
 //! Issue: #3
 //!
 //! Reads configuration from the filesystem. Supports explicit paths,
-//! CWD (`rigorix.toml`), and home directory (`~/.rigorix/config.toml`)
-//! fallback resolution.
+//! project configuration (`.rigorix/rigorix.toml`, legacy `rigorix.toml`),
+//! and home directory (`~/.rigorix/config.toml`) fallback resolution.
 
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -18,10 +18,12 @@ use super::repository::ConfigRepository;
 
 /// Implementation of `ConfigRepository` that reads from the filesystem.
 ///
-/// Uses `tokio::fs` for async file I/O. Path resolution follows:
+/// Uses `tokio::fs` for async file I/O. Path resolution follows the shared
+/// resolver in [`crate::configuration::paths`]:
 /// 1. Explicit path
-/// 2. `$CWD/rigorix.toml`
-/// 3. `$HOME/.rigorix/config.toml`
+/// 2. `<dir>/.rigorix/rigorix.toml`, walking up from the configured directory
+/// 3. `<dir>/rigorix.toml` (legacy compatibility, only when canonical is absent)
+/// 4. `$HOME/.rigorix/config.toml`
 pub struct FilesystemConfigRepository {
     /// Current working directory for resolution.
     cwd: PathBuf,
@@ -61,28 +63,12 @@ impl ConfigRepository for FilesystemConfigRepository {
     }
 
     async fn resolve_config_path(&self, explicit_path: Option<&str>) -> Option<String> {
-        // 1. Check explicit path
-        if let Some(path) = explicit_path
-            && tokio::fs::try_exists(&path).await.unwrap_or(false)
-        {
-            return Some(path.to_string());
-        }
-
-        // 2. Check CWD/rigorix.toml
-        let cwd_path = self.cwd.join("rigorix.toml");
-        if tokio::fs::try_exists(&cwd_path).await.unwrap_or(false) {
-            return Some(cwd_path.to_string_lossy().to_string());
-        }
-
-        // 3. Check ~/.rigorix/config.toml
-        if let Some(home) = &self.home_dir {
-            let home_path = home.join(".rigorix").join("config.toml");
-            if tokio::fs::try_exists(&home_path).await.unwrap_or(false) {
-                return Some(home_path.to_string_lossy().to_string());
-            }
-        }
-
-        None
+        crate::configuration::paths::resolve_config_path(
+            &self.cwd,
+            self.home_dir.as_deref(),
+            explicit_path.map(std::path::Path::new),
+        )
+        .map(|path| path.to_string_lossy().into_owned())
     }
 
     async fn read_env_vars(&self, prefix: &str) -> std::collections::HashMap<String, String> {
@@ -160,6 +146,53 @@ mod tests {
         let repo = FilesystemConfigRepository::new(dir.path().to_path_buf());
         let resolved = repo.resolve_config_path(None).await;
         assert_eq!(resolved, Some(config_path.to_str().unwrap().to_string()));
+    }
+
+    #[tokio::test]
+    async fn test_resolve_config_path_canonical_dot_rigorix() {
+        let dir = TempDir::new().unwrap();
+        let config_path = dir.path().join(".rigorix").join("rigorix.toml");
+        tokio::fs::create_dir_all(config_path.parent().unwrap())
+            .await
+            .unwrap();
+        tokio::fs::write(&config_path, "").await.unwrap();
+
+        let repo = FilesystemConfigRepository::new(dir.path().to_path_buf());
+        let resolved = repo.resolve_config_path(None).await;
+        assert_eq!(resolved, Some(config_path.to_str().unwrap().to_string()));
+    }
+
+    #[tokio::test]
+    async fn test_resolve_config_path_canonical_wins_over_legacy_root() {
+        let dir = TempDir::new().unwrap();
+        let canonical = dir.path().join(".rigorix").join("rigorix.toml");
+        tokio::fs::create_dir_all(canonical.parent().unwrap())
+            .await
+            .unwrap();
+        tokio::fs::write(&canonical, "").await.unwrap();
+        tokio::fs::write(dir.path().join("rigorix.toml"), "")
+            .await
+            .unwrap();
+
+        let repo = FilesystemConfigRepository::new(dir.path().to_path_buf());
+        let resolved = repo.resolve_config_path(None).await;
+        assert_eq!(resolved, Some(canonical.to_str().unwrap().to_string()));
+    }
+
+    #[tokio::test]
+    async fn test_resolve_config_path_walks_up_to_repository_root() {
+        let dir = TempDir::new().unwrap();
+        let canonical = dir.path().join(".rigorix").join("rigorix.toml");
+        tokio::fs::create_dir_all(canonical.parent().unwrap())
+            .await
+            .unwrap();
+        tokio::fs::write(&canonical, "").await.unwrap();
+        let nested = dir.path().join("nested").join("deeper");
+        tokio::fs::create_dir_all(&nested).await.unwrap();
+
+        let repo = FilesystemConfigRepository::new(nested);
+        let resolved = repo.resolve_config_path(None).await;
+        assert_eq!(resolved, Some(canonical.to_str().unwrap().to_string()));
     }
 
     #[tokio::test]

@@ -26,7 +26,7 @@ use super::dto::{
 /// Application service for loading, validating, and managing configuration.
 ///
 /// Implementations handle multi-source loading with layered merging
-/// (CLI flags > ENV vars > rigorix.toml > ~/.rigorix/config.toml > defaults).
+/// (CLI flags > ENV vars > .rigorix/rigorix.toml (legacy: rigorix.toml) > ~/.rigorix/config.toml > defaults).
 #[async_trait]
 pub trait ConfigService: Send + Sync {
     /// Load configuration from all available sources with layered merging.
@@ -34,7 +34,7 @@ pub trait ConfigService: Send + Sync {
     /// Priority (highest wins):
     /// 1. CLI flag overrides (input.cli_overrides)
     /// 2. Environment variables (RIGORIX__*)
-    /// 3. rigorix.toml in CWD
+    /// 3. .rigorix/rigorix.toml in the project (legacy: rigorix.toml)
     /// 4. ~/.rigorix/config.toml (fallback)
     /// 5. Compiled-in defaults
     async fn load(&self, input: LoadConfigInput) -> Result<LoadConfigOutput, ConfigurationError>;

@@ -38,8 +38,9 @@ pub trait ConfigRepository: Send + Sync {
 
     /// Resolve the configuration file path.
     ///
-    /// Checks the explicit path first, then CWD (`rigorix.toml`),
-    /// then home directory (`~/.rigorix/config.toml`).
+    /// Checks the explicit path first, then the project config
+    /// (`.rigorix/rigorix.toml`, legacy `rigorix.toml` fallback), then home
+    /// directory (`~/.rigorix/config.toml`).
     /// Returns the first found path or `None`.
     async fn resolve_config_path(&self, explicit_path: Option<&str>) -> Option<String>;
 

@@ -16,7 +16,7 @@ Per ADR-002, the CLI contains zero business logic — all execution, planning, a
 | Responsibility | Implementation |
 |---------------|---------------|
 | Command parsing | Clap argument parser → `CliCommand` enum (15 commands) |
-| Config loading | Merge `rigorix.toml` + env vars + CLI flags → engine `Config` |
+| Config loading | Merge `.rigorix/rigorix.toml` (legacy `rigorix.toml` fallback) + env vars + CLI flags → engine `Config` |
 | Orchestrator wiring | Build orchestrator via `OrchestratorBuilder` for `run`/`plan`/`cancel`/`status` |
 | Signal handling | Ctrl+C detection → forward to engine `CancellationToken` |
 | Tracing init | `tracing-subscriber` with `RIGORIX_LOG` env filter |
@@ -118,7 +118,7 @@ dispatch(command, config) {
         Config   → engine::configuration::validate() / load()
 
         // CLI-Only:
-        Init     → scaffold .rigorix/ + default rigorix.toml
+        Init     → scaffold .rigorix/ + default .rigorix/rigorix.toml
         Doctor   → armed-seam report (before service bootstrap)
         Key      → generate the RIGORIX_HMAC_KEY signing key
         Approve  → migrate a legacy consumption ledger (before service bootstrap)
@@ -131,8 +131,14 @@ dispatch(command, config) {
 
 1. CLI flag overrides (highest)
 2. Environment variables (`RIGORIX_*`)
-3. `rigorix.toml` config file
-4. Engine defaults (lowest)
+3. `.rigorix/rigorix.toml` project config (canonical)
+4. `rigorix.toml` at the project root (legacy compatibility; only when canonical is absent — never merged)
+5. `~/.rigorix/config.toml` user fallback
+6. Engine defaults (lowest)
+
+The project config path is resolved by the engine's shared
+`configuration::paths` helper (ADR-030), so `rigorix init`, `rigorix config`,
+`rigorix doctor` and the MCP host all name the same canonical file.
 
 The CLI loads and merges these sources, then passes the result to `engine::configuration::ConfigService::load()`.
 
@@ -206,7 +212,7 @@ depends: ConfigLoader
 
 status: planned
 depends: none
-**Purpose:** Merge `rigorix.toml` + environment variables (`RIGORIX_*`) + CLI flags with priority ordering. Produces engine `Config`.
+**Purpose:** Merge `.rigorix/rigorix.toml` (legacy root `rigorix.toml` fallback) + environment variables (`RIGORIX_*`) + CLI flags with priority ordering. Produces engine `Config`.
 
 ### OutputFormatter
 

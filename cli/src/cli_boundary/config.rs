@@ -10,10 +10,11 @@
 //!
 //! 1. CLI flag overrides
 //! 2. Environment variables (`RIGORIX__*`)
-//! 3. `rigorix.toml` in CWD
-//! 4. `~/.rigorix/config.toml` (fallback)
-//! 5. `models.json` provider/model definitions (base_url, max_tokens)
-//! 6. Compiled-in engine defaults (lowest)
+//! 3. `.rigorix/rigorix.toml` in the project (canonical)
+//! 4. `rigorix.toml` at the project root (legacy compatibility; only when canonical is absent)
+//! 5. `~/.rigorix/config.toml` (user fallback)
+//! 6. `models.json` provider/model definitions (base_url, max_tokens)
+//! 7. Compiled-in engine defaults (lowest)
 //!
 //! The `models.json` file follows the same pattern as `~/.pi/agent/models.json`.
 //! See `~/.rigorix/models.json` for available providers and models.
@@ -80,24 +81,17 @@ impl CliConfig {
 // File finders
 // ---------------------------------------------------------------------------
 
-/// Try to find a `rigorix.toml` by walking up from `cwd`.
+/// Try to find the project configuration by walking up from `cwd`.
+///
+/// Delegates to the engine's shared resolver: `.rigorix/rigorix.toml` is
+/// canonical, `rigorix.toml` is the legacy fallback at each directory.
 fn find_project_config(cwd: &Path) -> Option<PathBuf> {
-    let mut current = Some(cwd.to_path_buf());
-    while let Some(dir) = current {
-        let candidate = dir.join("rigorix.toml");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        current = dir.parent().map(|p| p.to_path_buf());
-    }
-    None
+    rigorix_engine::configuration::paths::find_project_config(cwd)
 }
 
 /// Try to find `~/.rigorix/config.toml`.
 fn find_user_config() -> Option<PathBuf> {
-    dirs::home_dir()
-        .map(|h| h.join(".rigorix").join("config.toml"))
-        .filter(|p| p.is_file())
+    dirs::home_dir().and_then(|h| rigorix_engine::configuration::paths::find_user_config(&h))
 }
 
 /// Try to find a `models.json` — checks `.rigorix/models.json` in CWD first,
@@ -200,17 +194,18 @@ fn resolve_model_settings(
 /// Priority (highest wins):
 /// 1. CLI flag overrides
 /// 2. Environment variables (`RIGORIX__*`)
-/// 3. `rigorix.toml` in CWD
-/// 4. `~/.rigorix/config.toml` (fallback)
-/// 5. `models.json` provider/model defaults (base_url, max_tokens)
-/// 6. Compiled-in defaults (lowest)
+/// 3. `.rigorix/rigorix.toml` in the project (canonical)
+/// 4. `rigorix.toml` at the project root (legacy fallback; never merged with canonical)
+/// 5. `~/.rigorix/config.toml` (user fallback)
+/// 6. `models.json` provider/model defaults (base_url, max_tokens)
+/// 7. Compiled-in defaults (lowest)
 ///
 /// # Models.json integration
 ///
 /// If `~/.rigorix/models.json` or `./.rigorix/models.json` exists, it is parsed
 /// and the configured provider+model's base_url and max_tokens are resolved.
-/// These serve as low-priority defaults — explicit settings in rigorix.toml
-/// or env vars override them.
+/// These serve as low-priority defaults — explicit settings in the config
+/// file or env vars override them.
 ///
 /// # Returns
 ///
@@ -229,7 +224,7 @@ pub fn load_config() -> CliConfig {
         deep_merge(&mut merged, cfg);
     }
 
-    // Project config (rigorix.toml in CWD)
+    // Project config (.rigorix/rigorix.toml, legacy root rigorix.toml fallback)
     if let Some(cfg) = find_project_config(cwd_path).and_then(|p| load_toml(&p)) {
         deep_merge(&mut merged, cfg);
     }

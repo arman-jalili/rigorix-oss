@@ -27,8 +27,9 @@ use crate::configuration::domain::{
 /// Input for loading configuration.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LoadConfigInput {
-    /// Optional explicit path to `rigorix.toml`.
-    /// If `None`, searches CWD and then `~/.rigorix/config.toml`.
+    /// Optional explicit path to the configuration file.
+    /// If `None`, searches `.rigorix/rigorix.toml` (legacy `rigorix.toml`
+    /// fallback) and then `~/.rigorix/config.toml`.
     pub config_path: Option<String>,
 
     /// Override environment variable prefix (default: `RIGORIX__`).

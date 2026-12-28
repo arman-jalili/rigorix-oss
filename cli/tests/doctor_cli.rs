@@ -301,6 +301,35 @@ fn doctor_refuses_two_different_run_keys_without_printing_them() {
     assert!(!report.contains("env-key-value"), "{report}");
 }
 
+/// #1720: doctor reads the canonical `.rigorix/rigorix.toml` key, the same
+/// file the composition root loads.
+#[test]
+fn doctor_refuses_two_different_run_keys_from_the_canonical_config() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let rigorix = dir.path().join(".rigorix");
+    std::fs::create_dir_all(&rigorix).expect("create .rigorix");
+    std::fs::write(
+        rigorix.join("rigorix.toml"),
+        "audit_hmac_key = \"canonical-config-key\"\n",
+    )
+    .expect("write .rigorix/rigorix.toml");
+    let mut cmd = bin();
+    cmd.current_dir(dir.path()).args(["doctor"]);
+    isolated(&mut cmd);
+    cmd.env("RIGORIX_APPROVAL_BINDING", "1")
+        .env("RIGORIX_HMAC_KEY", "env-key-value");
+    let out = cmd.output().expect("run rigorix doctor");
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    assert!(!out.status.success(), "a key mismatch must fail: {report}");
+    assert!(report.contains("MISCONFIGURED"), "{report}");
+    assert!(!report.contains("canonical-config-key"), "{report}");
+}
+
 /// #1247: migration is explicit, reports what it adopted, and writes the form
 /// the loader will accept. The loader itself refuses a bare map.
 #[test]
