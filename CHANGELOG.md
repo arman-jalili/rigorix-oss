@@ -1,6 +1,11 @@
 ## [Unreleased]
 
 ## [1.19.1] - 2026-12-28
+
+- **`v1.19.1`'s WASI artifact** is `d3c03958097e29f11c3ed0ee9e4bc2b5a182495ce7d1dbb04072b08415c78be8` (1908202 bytes), built by `wasi/ci/build.sh` for `wasm32-wasip1`
+  from the tree at `e9fb51f2`, recorded **before the tag existed** so the release run can verify it (#1702).
+  `wasi/ci/check-recorded-digest.sh v1.19.1` compares this number with the release page's.
+
 [1.19.1]: https://github.com/arman-jalili/rigorix-oss/releases/tag/v1.19.1
 
 ### Fixed
