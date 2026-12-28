@@ -46,7 +46,7 @@ which intent it approved and who approved it is not evidence.
 
 **What an operator must do.**
 
-1. Keep `RIGORIX_HMAC_KEY` and `rigorix.toml`'s `audit_hmac_key` equal, or set
+1. Keep `RIGORIX_HMAC_KEY` and `.rigorix/rigorix.toml`'s `audit_hmac_key` equal, or set
    only one. `rigorix doctor` prints a fingerprint of each and whether they
    agree.
 2. Optionally set `RIGORIX_APPROVAL_STORE=/var/lib/rigorix/approvals.json`
@@ -127,3 +127,19 @@ as a benign retry.
 - No configuration change is required. The ledger still defaults outside the
   repository (`$HOME/.rigorix/approval-consumption-<key-fingerprint>.json`); override with
   `RIGORIX_APPROVAL_CONSUMPTION_LEDGER`.
+
+
+## Configuration path (#1720)
+
+`rigorix init` writes `.rigorix/rigorix.toml`, and the engine, CLI, MCP host
+and `rigorix doctor` now load it as the canonical project configuration.
+Repositories that still have a root `rigorix.toml` keep working: it is read as
+a compatibility fallback only when `.rigorix/rigorix.toml` is absent, and the
+two files are never merged. To migrate, move the file:
+
+```bash
+mkdir -p .rigorix
+git mv rigorix.toml .rigorix/rigorix.toml
+```
+
+`.rigorix/harness.toml` is not read by the engine configuration loader.

@@ -10,8 +10,9 @@
 2. **Priority order** (highest wins):
    - CLI flag overrides
    - Environment variables (`RIGORIX__*`)
-   - `rigorix.toml` in CWD
-   - `~/.rigorix/config.toml` (fallback)
+   - `.rigorix/rigorix.toml` in the project (canonical; walks up from CWD)
+   - `rigorix.toml` at the project root (legacy compatibility, only when canonical is absent)
+   - `~/.rigorix/config.toml` (user fallback)
    - Compiled-in defaults
 3. **Validation** against safety hard-caps happens after loading
 4. **Secrets** (API keys) are loaded from environment variables via `SecretService`
@@ -35,7 +36,7 @@
 
 | Failure | Symptom | Recovery |
 |---------|---------|----------|
-| Config file not found | `ConfigurationError::NotFound` | Falls through to defaults unless path explicitly required |
+| Config file not found | `ConfigurationError::NotFound` | Falls through to defaults unless path explicitly required; canonical is `.rigorix/rigorix.toml`, legacy root `rigorix.toml` remains a fallback |
 | Invalid TOML syntax | `ConfigurationError::ParseError` | Check file syntax with `toml2json` or `cargo run -- check` |
 | Value exceeds safety cap | `ValidationError` in output | Adjust config value — check caps in `SafetyCaps` |
 | Environment variable missing | `ConfigurationError::EnvVarError` | Set the env var or provide fallback |

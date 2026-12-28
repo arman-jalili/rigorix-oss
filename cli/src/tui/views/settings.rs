@@ -21,7 +21,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect) {
         "  Output Format    --format pretty|json|markdown|quiet",
         "  Verbosity        -v (debug), -vv (trace)",
         "  Log Filter       RIGORIX_LOG env var (default: info)",
-        "  Config File      rigorix.toml (CWD) or ~/.rigorix/config.toml",
+        "  Config File      .rigorix/rigorix.toml (project) or ~/.rigorix/config.toml (user)",
         "  Parallel Tasks   orchestrator.max_parallel_tasks (default: 4)",
         "  Max Retries      orchestrator.max_retries (default: 3)",
         "  Timeout          orchestrator.default_timeout_secs (default: 120)",

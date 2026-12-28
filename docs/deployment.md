@@ -131,7 +131,7 @@ between validation and spawn, which is the window that existed.
 
 ## Permission mode: an unrecognized value is refused (#1487)
 
-`RIGORIX_PERMISSION_MODE` (or `rigorix.toml`'s `permission_mode`) accepts
+`RIGORIX_PERMISSION_MODE` (or `.rigorix/rigorix.toml`'s `permission_mode`) accepts
 `read_only`, `workspace_write`, `danger_full_access` and the `action.yml` spelling
 `dangerous_full_access`. Unset means the documented default, `workspace_write`.
 

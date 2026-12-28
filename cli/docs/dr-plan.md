@@ -23,7 +23,7 @@ focuses on: state persistence, configuration recovery, and process management.
 | Artifact | Location | Frequency |
 |----------|----------|-----------|
 | CLI binary | `cargo build --release` | Per release |
-| Config file | `.rigorix/config.toml` or `./rigorix.toml` | On change |
+| Config file | `.rigorix/rigorix.toml` (legacy: `./rigorix.toml`) | On change |
 | State files | `.rigorix/state/` | On each execution |
 | Templates | `.rigorix/templates/` | On generation |
 | Engine state | `~/.rigorix/` | On each execution |
@@ -33,7 +33,7 @@ focuses on: state persistence, configuration recovery, and process management.
 # Backup CLI configuration and state
 tar czf rigorix-backup-$(date +%Y%m%d).tar.gz \
     .rigorix/ \
-    rigorix.toml \
+    .rigorix/rigorix.toml \
     --exclude='.rigorix/state/*.tmp'
 ```
 
@@ -69,7 +69,7 @@ tar xzf rigorix-backup-*.tar.gz
 rigorix init --non-interactive --api-key "$RIGORIX_API_KEY"
 
 # Or restore from backup
-cp /backup/rigorix.toml ./rigorix.toml
+cp /backup/rigorix.toml ./.rigorix/rigorix.toml
 ```
 
 ### State Recovery
@@ -128,7 +128,7 @@ mv target/release/rigorix /tmp/
 cargo build --release --package rigorix
 
 # 2. Config loss
-mv rigorix.toml /tmp/
+mv .rigorix/rigorix.toml /tmp/
 rigorix init --non-interactive
 
 # 3. State corruption

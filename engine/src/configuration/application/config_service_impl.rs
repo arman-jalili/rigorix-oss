@@ -5,7 +5,7 @@
 //! Issue: #3
 //!
 //! Orchestrates loading from multiple sources with correct priority:
-//! CLI flags > ENV vars > rigorix.toml (CWD) > ~/.rigorix/config.toml > defaults.
+//! CLI flags > ENV vars > .rigorix/rigorix.toml (legacy: rigorix.toml) > ~/.rigorix/config.toml > defaults.
 
 use async_trait::async_trait;
 
@@ -27,7 +27,7 @@ use crate::configuration::infrastructure::repository::ConfigRepository;
 /// Loads config in priority order:
 /// 1. CLI flag overrides (highest)
 /// 2. Environment variables (RIGORIX__*)
-/// 3. rigorix.toml in CWD
+/// 3. .rigorix/rigorix.toml in the project (legacy: rigorix.toml)
 /// 4. ~/.rigorix/config.toml (fallback, lowest file priority)
 /// 5. Compiled-in defaults (lowest)
 pub struct ConfigServiceImpl {
@@ -71,7 +71,7 @@ impl ConfigService for ConfigServiceImpl {
         let mut config = self.factory.defaults();
         sources_used.push("defaults".to_string());
 
-        // 1. Try TOML file (CWD rigorix.toml or ~/.rigorix/config.toml)
+        // 1. Try TOML file (.rigorix/rigorix.toml, legacy rigorix.toml, or ~/.rigorix/config.toml)
         let env_prefix = input
             .env_prefix
             .clone()
@@ -373,6 +373,82 @@ mod tests {
                 .errors
                 .iter()
                 .any(|e| e.field == "orchestrator.max_parallel_tasks")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_load_reads_canonical_dot_rigorix_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let canonical = dir.path().join(".rigorix").join("rigorix.toml");
+        tokio::fs::create_dir_all(canonical.parent().unwrap())
+            .await
+            .unwrap();
+        tokio::fs::write(
+            &canonical,
+            "[orchestrator]\nmax_parallel_tasks = 7\nmax_retries = 2\ndefault_timeout_secs = 30\n",
+        )
+        .await
+        .unwrap();
+
+        let service = ConfigServiceImpl::new(
+            Box::new(FilesystemConfigRepository::with_home(
+                dir.path().to_path_buf(),
+                dir.path().join("home"),
+            )),
+            Box::new(ConfigFactoryImpl::new()),
+        );
+        let output = service
+            .load(LoadConfigInput {
+                env_prefix: Some("RIGORIX_TEST_1720__".to_string()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(output.config.orchestrator.max_parallel_tasks, 7);
+        assert!(
+            output
+                .sources_used
+                .iter()
+                .any(|source| source.ends_with(".rigorix/rigorix.toml")),
+            "canonical config must be the source: {:?}",
+            output.sources_used
+        );
+    }
+
+    #[tokio::test]
+    async fn test_load_falls_back_to_legacy_root_config() {
+        let dir = tempfile::tempdir().unwrap();
+        tokio::fs::write(
+            dir.path().join("rigorix.toml"),
+            "[orchestrator]\nmax_parallel_tasks = 6\nmax_retries = 2\ndefault_timeout_secs = 30\n",
+        )
+        .await
+        .unwrap();
+
+        let service = ConfigServiceImpl::new(
+            Box::new(FilesystemConfigRepository::with_home(
+                dir.path().to_path_buf(),
+                dir.path().join("home"),
+            )),
+            Box::new(ConfigFactoryImpl::new()),
+        );
+        let output = service
+            .load(LoadConfigInput {
+                env_prefix: Some("RIGORIX_TEST_1720__".to_string()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(output.config.orchestrator.max_parallel_tasks, 6);
+        assert!(
+            output
+                .sources_used
+                .iter()
+                .any(|source| source.ends_with("rigorix.toml")),
+            "legacy config must be the source: {:?}",
+            output.sources_used
         );
     }
 

@@ -5,7 +5,7 @@
 //! Issue: #2
 //!
 //! This module handles loading and validating configuration from
-//! `rigorix.toml`, environment variables, and programmatic defaults
+//! `.rigorix/rigorix.toml` (legacy: `rigorix.toml`), environment variables, and programmatic defaults
 //! with layered merging. It also provides the `Secret` type for
 //! safe API key handling.
 //!
@@ -38,3 +38,4 @@
 pub mod application;
 pub mod domain;
 pub mod infrastructure;
+pub mod paths;

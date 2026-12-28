@@ -48,7 +48,7 @@ Three behaviors:
 | `DispatchGate` / `PreconditionDispatchGate` | Application trait/impl | choke-point assess + fail-closed arming (`NotArmed`) |
 | `CompanionStepObligationService` / `…Impl` | Application trait/impl | R3 plan-time companion evaluation |
 | `PreconditionSurfaces` / `PreconditionSurfacesImpl` | Application surfaces | structured `policy_violation` + redacted `precondition_findings[]` |
-| `HardeningConfig` | Application config | `max_failures_before_abort` from `rigorix.toml` |
+| `HardeningConfig` | Application config | `max_failures_before_abort` from `.rigorix/rigorix.toml` |
 | `PreconditionRepository` / `TomlPreconditionRepository` | Infra trait/impl | reads `.rigorix/preconditions.toml`; missing → `Ok(None)`; corrupt/over-cap → `Err` |
 | `PreconditionRunner` / `ProcessPreconditionRunner` | Infra trait/impl | argv only, JSON stdin, env, wall-clock timeout, trust boundary |
 
@@ -79,7 +79,7 @@ Three behaviors:
    `with_gating_mode(mode)`.
 3. **Gating mode** — attach `with_gating_mode(GatingMode { release_dependents_on_failure })`
    from the config `[gating]` table.
-4. **Hardening** — `max_failures_before_abort` is read from `rigorix.toml`
+4. **Hardening** — `max_failures_before_abort` is read from `.rigorix/rigorix.toml`
    (`Config.max_failures_before_abort`) and threaded into
    `ParallelExecutorConfig` by the composition root.
 5. **Health/observability** — the engine's health service and Prometheus
@@ -154,7 +154,7 @@ release_dependents_on_failure = false              # default true = today's beha
 ```
 
 ```toml
-# rigorix.toml
+# .rigorix/rigorix.toml
 max_failures_before_abort = 3                       # optional; absent/0 = unlimited
 ```
 

@@ -1219,12 +1219,21 @@ fn merge_execution_event_refs(
     merged
 }
 
-/// Load a deserializable config struct from a TOML file in the repo root.
+/// Load a deserializable config struct from the repo's configuration file.
+///
+/// For `rigorix.toml` this uses the engine's canonical resolver
+/// (`.rigorix/rigorix.toml`, legacy root `rigorix.toml` fallback — #1720).
 pub fn load_toml_config<T: serde::de::DeserializeOwned + Default>(
     repo_root: &str,
     filename: &str,
 ) -> T {
-    let path = std::path::PathBuf::from(repo_root).join(filename);
+    let root = std::path::PathBuf::from(repo_root);
+    let path = if filename == "rigorix.toml" {
+        rigorix_engine::configuration::paths::find_project_config(&root)
+            .unwrap_or_else(|| root.join(filename))
+    } else {
+        root.join(filename)
+    };
     match std::fs::read_to_string(&path) {
         Ok(content) => toml::from_str(&content).unwrap_or_else(|e| {
             tracing::warn!("Failed to parse {} ({}); using defaults", path.display(), e);
@@ -1239,7 +1248,7 @@ pub fn load_toml_config<T: serde::de::DeserializeOwned + Default>(
 
 /// Resolve the effective permission mode for the MCP engine.
 ///
-/// Resolution order: rigorix.toml `permission_mode` → `RIGORIX_PERMISSION_MODE`
+/// Resolution order: .rigorix/rigorix.toml `permission_mode` → `RIGORIX_PERMISSION_MODE`
 /// env var → `workspace_write` (safe default). Accepts both
 /// `dangerous_full_access` (action.yml spelling) and `danger_full_access`
 /// (engine serde spelling).
@@ -1589,11 +1598,11 @@ pub async fn build_real_engine(
         .create_default(classifier, extractor, template_service)
         .await?;
 
-    // ── Engine config (rigorix.toml: audit HMAC key, permission mode) ──
+    // ── Engine config (.rigorix/rigorix.toml: audit HMAC key, permission mode) ──
     let engine_config = load_toml_config::<Config>(repo_root, "rigorix.toml");
 
     // ── Execution service ──
-    // Permission mode: rigorix.toml → RIGORIX_PERMISSION_MODE env → workspace_write.
+    // Permission mode: .rigorix/rigorix.toml → RIGORIX_PERMISSION_MODE env → workspace_write.
     let permission_mode = resolve_mcp_permission_mode(engine_config.permission_mode.as_ref())?;
     // ── The governed assembly (ADR-025 D1) ──
     // An operator file that arms a seam is read here and nowhere else, and the seams are attached in
@@ -1602,7 +1611,7 @@ pub async fn build_real_engine(
     // does a governed engine contain". It is assembled below, once the services only this host can
     // build (the planning pipeline, the audit trail, scored evaluation) exist.
 
-    // ── Audit service (reads audit_backend_url / audit_backend_key from rigorix.toml) ──
+    // ── Audit service (reads audit_backend_url / audit_backend_key from .rigorix/rigorix.toml) ──
     use rigorix_engine::audit::application::AuditService;
     use rigorix_engine::audit::application::audit_queue_impl::AuditQueueImpl;
     use rigorix_engine::audit::application::audit_sender_impl::AuditSenderImpl;
@@ -1613,7 +1622,7 @@ pub async fn build_real_engine(
     let audit_key = engine_config.audit_backend_key.clone();
     let audit_sender =
         Arc::new(AuditSenderImpl::new(None, audit_url.clone()).with_api_key(audit_key.clone()));
-    // HMAC signing key: rigorix.toml `audit_hmac_key` or RIGORIX_HMAC_KEY env.
+    // HMAC signing key: .rigorix/rigorix.toml `audit_hmac_key` or RIGORIX_HMAC_KEY env.
     let hmac_key = engine_config
         .audit_hmac_key
         .clone()
@@ -1662,7 +1671,7 @@ pub async fn build_real_engine(
     };
 
     if audit_url.is_some() {
-        tracing::info!("Audit backend configured via rigorix.toml");
+        tracing::info!("Audit backend configured via .rigorix/rigorix.toml");
     }
 
     // ── ScoredEvaluationService (optional, from .rigorix/scored_evaluation.toml) ──
@@ -1931,7 +1940,7 @@ pub async fn init_host(repo_root: &str) -> Result<(), Box<dyn std::error::Error 
     let (engine, engine_audit, engine_event_bus) = build_real_engine(repo_root).await?;
     let template_repo: SharedTemplateRepository =
         Arc::new(FilesystemTemplateRepository::new(".rigorix/templates"));
-    // Same resolution as build_real_engine: rigorix.toml audit_hmac_key or
+    // Same resolution as build_real_engine: .rigorix/rigorix.toml audit_hmac_key or
     // RIGORIX_HMAC_KEY env — used to sign the envelopes read back via
     // rigorix_read_audit so the evidence is real, not a sample.
     let audit_hmac_key = load_toml_config::<Config>(repo_root, "rigorix.toml")
@@ -2242,6 +2251,46 @@ release_dependents_on_failure = false
             !source.contains(needle),
             "the fail-open sentence is back in mcp/src/host/mod.rs"
         );
+    }
+
+    /// #1720: the host reads the canonical `.rigorix/rigorix.toml`, not only
+    /// the legacy root file.
+    #[test]
+    fn load_toml_config_reads_canonical_dot_rigorix_config() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rigorix = dir.path().join(".rigorix");
+        std::fs::create_dir_all(&rigorix).expect("create .rigorix");
+        std::fs::write(
+            rigorix.join("rigorix.toml"),
+            "permission_mode = \"read_only\"\n",
+        )
+        .expect("write canonical rigorix.toml");
+
+        let config =
+            super::load_toml_config::<Config>(dir.path().to_str().expect("utf8"), "rigorix.toml");
+        assert_eq!(config.permission_mode.as_deref(), Some("read_only"));
+    }
+
+    /// #1720: canonical wins over legacy root when both exist; they are not merged.
+    #[test]
+    fn load_toml_config_prefers_canonical_over_legacy_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rigorix = dir.path().join(".rigorix");
+        std::fs::create_dir_all(&rigorix).expect("create .rigorix");
+        std::fs::write(
+            rigorix.join("rigorix.toml"),
+            "permission_mode = \"read_only\"\n",
+        )
+        .expect("write canonical rigorix.toml");
+        std::fs::write(
+            dir.path().join("rigorix.toml"),
+            "permission_mode = \"dangerous_full_access\"\n",
+        )
+        .expect("write legacy rigorix.toml");
+
+        let config =
+            super::load_toml_config::<Config>(dir.path().to_str().expect("utf8"), "rigorix.toml");
+        assert_eq!(config.permission_mode.as_deref(), Some("read_only"));
     }
 
     /// #1487: an enforcer that cannot be built is a startup error, so the

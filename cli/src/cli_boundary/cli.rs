@@ -136,7 +136,7 @@ pub enum LedgerAction {
 /// Actions for the `config` subcommand.
 #[derive(Debug, Subcommand)]
 pub enum ConfigAction {
-    /// Scaffold a default rigorix.toml in CWD.
+    /// Scaffold .rigorix/rigorix.toml in CWD.
     Init,
     /// Show current merged configuration (secrets redacted).
     Show,
@@ -162,7 +162,7 @@ pub enum CliCommand {
         /// Natural-language intent describing what to execute.
         intent: String,
 
-        /// Not implemented — refused. Use `[enforcement] preset` in rigorix.toml.
+        /// Not implemented — refused. Use `[enforcement] preset` in .rigorix/rigorix.toml.
         ///
         /// The executor config is built once at startup, so a per-run preset
         /// cannot be honoured. Passing this flag is a usage error (#1156).
@@ -261,7 +261,7 @@ pub enum CliCommand {
     },
 
     // ── Tier 3: CLI-Only ────────────────────────────────────────
-    /// Scaffold `.rigorix/` directory with a default `rigorix.toml`.
+    /// Scaffold `.rigorix/` directory with a default `.rigorix/rigorix.toml`.
     Init,
 
     /// Report which enforcement seams are armed in this repository.

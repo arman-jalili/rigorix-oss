@@ -4,7 +4,7 @@
 //! Implements: Contract Freeze — Config aggregate with all sub-configuration types
 //! Issue: #2
 //!
-//! Top-level configuration with multi-source loading from `rigorix.toml`,
+//! Top-level configuration with multi-source loading from `.rigorix/rigorix.toml`,
 //! environment variables (`RIGORIX__*`), and programmatic defaults with
 //! layered merging.
 //!
@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 /// Top-level configuration aggregate.
 ///
 /// Loaded at startup and shared across all components via the orchestrator.
-/// Multi-source merging: CLI flags > ENV vars > rigorix.toml (CWD) >
-/// ~/.rigorix/config.toml > compiled defaults.
+/// Multi-source merging: CLI flags > ENV vars > `.rigorix/rigorix.toml`
+/// (legacy fallback `rigorix.toml`) > ~/.rigorix/config.toml > compiled defaults.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Config {
     /// Execution parameters (parallelism, retries, timeouts).
@@ -125,7 +125,12 @@ impl Default for OrchestratorConfig {
 }
 
 /// Logging configuration.
+///
+/// Missing fields fall back to [`LoggingConfig::default`], so the scaffolded
+/// `.rigorix/rigorix.toml` (which omits `destination`) and partial operator
+/// files deserialize instead of discarding the whole configuration (#1720).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LoggingConfig {
     /// Log level (trace, debug, info, warn, error).
     pub level: LogLevel,
@@ -161,7 +166,9 @@ pub enum LogLevel {
 /// Supported log output formats.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum LogFormat {
+    #[serde(alias = "text")]
     Text,
+    #[serde(alias = "json")]
     Json,
 }
 

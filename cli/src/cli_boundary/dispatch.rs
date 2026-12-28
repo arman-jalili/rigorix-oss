@@ -508,7 +508,7 @@ model = "claude-sonnet-4-6"
     let headline = if existed {
         ".rigorix/rigorix.toml already exists — scaffold left unchanged"
     } else {
-        "Initialized .rigorix/ directory"
+        "Initialized .rigorix/ directory with .rigorix/rigorix.toml"
     };
     DispatchResult::success(format!(
         "{headline}\n\n{}\nNext: `rigorix doctor` lists every seam above; \\\n`rigorix init` writes unarmed configuration only.",
@@ -1285,7 +1285,7 @@ pub async fn dispatch(
             format!(
                 concat!(
                     "`--enforcement {preset}` is not implemented: the executor config is built once at startup, ",
-                    "so a per-run preset cannot be honoured. Set `[enforcement] preset` in rigorix.toml instead. ",
+                    "so a per-run preset cannot be honoured. Set `[enforcement] preset` in .rigorix/rigorix.toml instead. ",
                     "The flag is refused rather than silently ignored."
                 ),
                 preset = preset

@@ -1,6 +1,6 @@
 # Configuration Module DR Plan
 
-> **Last updated:** 2026-06-13
+> **Last updated:** 2026-12-28
 > **Module:** Configuration (`engine/src/configuration/`)
 > **RTO:** < 1 minute (restart)
 > **RPO:** 0 (no mutable state — reads config at startup)
@@ -13,7 +13,7 @@ to recover.
 
 | State Type | Storage | Persistence |
 |-----------|---------|------------|
-| Config file | `rigorix.toml` (filesystem) | Persistent |
+| Config file | `.rigorix/rigorix.toml` (canonical; legacy `rigorix.toml`) | Persistent |
 | Env overrides | `RIGORIX__*` env vars | Set at process start |
 | CLI overrides | CLI arguments | Set at process start |
 | Cached config (optional) | `~/.rigorix/config.cache` | Atomic write-rename |
@@ -22,18 +22,18 @@ to recover.
 
 | Asset | Frequency | Method | Retention |
 |-------|-----------|--------|-----------|
-| `rigorix.toml` | Per-deployment | Git-tracked (part of repo) | Git history |
+| `.rigorix/rigorix.toml` | Per-deployment | Git-tracked (part of repo) | Git history |
 | `~/.rigorix/config.toml` | Per-user | Manual backup | N/A |
 
 ## Restore Procedure
 
-1. **Checkout the correct version** of `rigorix.toml` from git
+1. **Checkout the correct version** of `.rigorix/rigorix.toml` from git
 2. **Set environment variables** for any runtime-specific overrides
 3. **Restart the process**
 
 ```bash
 # 1. Restore config from git
-git checkout <tag> -- rigorix.toml
+git checkout <tag> -- .rigorix/rigorix.toml
 
 # 2. Set required env vars
 export ANTHROPIC_API_KEY="<key>"
