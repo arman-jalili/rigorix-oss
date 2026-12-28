@@ -36,16 +36,25 @@ pub fn project_config_candidates(dir: &Path) -> [PathBuf; 2] {
 
 /// Resolve the project config by walking up from `start`.
 ///
-/// At every directory the canonical `.rigorix/rigorix.toml` is checked before
-/// the legacy root `rigorix.toml`, and a hit at a nearer directory wins over
-/// anything higher up. The two names are alternatives, not layers.
+/// Every ancestor is searched for the canonical `.rigorix/rigorix.toml` first.
+/// Only when no canonical file exists at any level is the legacy root
+/// `rigorix.toml` searched, again walking up from `start`. The two names are
+/// alternatives, not layers: a nested legacy file never shadows a canonical
+/// file higher up.
 pub fn find_project_config(start: &Path) -> Option<PathBuf> {
     let mut current = Some(start);
     while let Some(dir) = current {
-        for candidate in project_config_candidates(dir) {
-            if candidate.is_file() {
-                return Some(candidate);
-            }
+        let candidate = dir.join(".rigorix").join("rigorix.toml");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        current = dir.parent();
+    }
+    let mut current = Some(start);
+    while let Some(dir) = current {
+        let candidate = dir.join(LEGACY_PROJECT_CONFIG);
+        if candidate.is_file() {
+            return Some(candidate);
         }
         current = dir.parent();
     }
@@ -118,6 +127,19 @@ mod tests {
         std::fs::write(&canonical, "").unwrap();
         let nested = dir.path().join("a").join("b");
         std::fs::create_dir_all(&nested).unwrap();
+
+        assert_eq!(find_project_config(&nested), Some(canonical));
+    }
+
+    #[test]
+    fn parent_canonical_config_wins_over_nested_legacy_config() {
+        let dir = TempDir::new().unwrap();
+        let canonical = dir.path().join(".rigorix").join("rigorix.toml");
+        std::fs::create_dir_all(canonical.parent().unwrap()).unwrap();
+        std::fs::write(&canonical, "").unwrap();
+        let nested = dir.path().join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("rigorix.toml"), "").unwrap();
 
         assert_eq!(find_project_config(&nested), Some(canonical));
     }

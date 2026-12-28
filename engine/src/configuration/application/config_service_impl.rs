@@ -376,6 +376,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "portable"))]
     #[tokio::test]
     async fn test_load_reads_canonical_dot_rigorix_config() {
         let dir = tempfile::tempdir().unwrap();
@@ -416,6 +417,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "portable"))]
     #[tokio::test]
     async fn test_load_falls_back_to_legacy_root_config() {
         let dir = tempfile::tempdir().unwrap();
